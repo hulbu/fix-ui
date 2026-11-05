@@ -6,6 +6,6 @@
     // irrelevant here — and the config files below sit outside `src`.
     "rootDir": "."
   },
-  "include": ["src/bridge/**/*.ts", "vitest.global-setup.ts"],
+  "include": ["src/bridge/**/*.ts", "src/helper/**/*.ts", "vitest.global-setup.ts"],
   "exclude": []
 }

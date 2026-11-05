@@ -23,7 +23,7 @@ export default defineConfig({
         esbuild: { jsx: "automatic" },
         test: {
           name: "browser",
-          include: ["src/core/**/*.test.ts", "src/embed/**/*.test.ts", "src/embed/**/*.test.tsx"],
+          include: ["src/core/**/*.test.ts", "src/embed/**/*.test.ts", "src/embed/**/*.test.tsx", "src/page/**/*.test.ts"],
           environment: "jsdom",
         },
       },
@@ -34,6 +34,15 @@ export default defineConfig({
           environment: "node",
           globalSetup: ["./vitest.global-setup.ts"],
           testTimeout: 30_000, // spawned bridges and real (short) review timeouts
+        },
+      },
+      {
+        test: {
+          name: "helper",
+          include: ["src/helper/**/*.test.ts"],
+          environment: "node",
+          globalSetup: ["./vitest.global-setup.ts"],
+          testTimeout: 30_000,
         },
       },
     ],

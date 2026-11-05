@@ -1,9 +1,9 @@
 /**
- * `cli.test.ts` and `mcp.test.ts` both spawn the *built* `dist/bridge/cli.js`,
- * so the build runs once here rather than in each suite's `beforeAll` — two
- * `tsc` processes writing the same `dist/` in parallel can hand a spawned node
- * a half-written file. A failing build fails the whole run, which keeps the
- * "the bin is runnable" guarantee those suites carry.
+ * The bridge suites spawn the *built* `dist/bridge/cli.js`, and the helper
+ * suites run the bundled `dist/fixui.mjs` and `dist/page.js`, so both builds
+ * run once here rather than in each suite's `beforeAll` — parallel writers to
+ * one `dist/` can hand a spawned node a half-written file. They run in series.
+ * A failing build fails the whole run.
  */
 import { execFile } from "node:child_process";
 import path from "node:path";
@@ -19,4 +19,5 @@ export async function setup(): Promise<void> {
     ["-p", "tsconfig.node.json"],
     { cwd: packageDir },
   );
+  await execFileAsync(process.execPath, ["build.mjs"], { cwd: packageDir });
 }

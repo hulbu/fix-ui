@@ -1,6 +1,5 @@
 packages:
   - "packages/*"
-  - "extension"
   - "e2e"
 
 # One package at a time for `pnpm -r <script>`. The e2e suite builds

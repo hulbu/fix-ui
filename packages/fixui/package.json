@@ -60,10 +60,11 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "build": "pnpm run build:browser && pnpm run build:node && pnpm run build:global",
+    "build": "pnpm run build:browser && pnpm run build:node && pnpm run build:global && pnpm run build:bundle",
     "build:browser": "tsc -p tsconfig.browser.json",
     "build:node": "tsc -p tsconfig.node.json",
     "build:global": "esbuild src/embed/global.ts --bundle --format=iife --platform=browser --target=chrome116,firefox115,safari16 --legal-comments=none --outfile=dist/fixui.global.js",
+    "build:bundle": "node build.mjs",
     "prepack": "pnpm run build",
     "typecheck": "tsc -p tsconfig.browser.typecheck.json && tsc -p tsconfig.node.typecheck.json",
     "test": "vitest run"

@@ -16,7 +16,7 @@ EXT     := $(REPO)/extension
 PORT    ?= 3499
 PROJECT ?= $(CURDIR)
 
-.PHONY: help install build build-fixui build-extension package check typecheck test e2e run extension-path clean distclean
+.PHONY: help install build build-fixui package check typecheck test e2e run clean distclean
 
 help:
 	@echo "fix-ui"
@@ -24,7 +24,6 @@ help:
 	@echo "  make install          install workspace dependencies (pnpm)"
 	@echo "  make build            build everything on the default path: the fixui package, tarball"
 	@echo "  make build-fixui      compile fixui to packages/fixui/dist (embed, bridge, global script)"
-	@echo "  make build-extension  bundle the Chrome extension into extension/dist"
 	@echo "  make package          pack the publishable npm tarball into dist/"
 	@echo
 	@echo "  make check            the full gate: typecheck + unit/contract + e2e"
@@ -33,7 +32,6 @@ help:
 	@echo "  make e2e              Playwright suite (needs: pnpm --filter e2e exec playwright install chromium)"
 	@echo
 	@echo "  make run              run the bridge here (PORT=$(PORT), PROJECT=$(PROJECT))"
-	@echo "  make extension-path   print the directory to load in chrome://extensions"
 	@echo "  make clean            remove build output"
 	@echo "  make distclean        clean + remove node_modules"
 
@@ -50,8 +48,6 @@ build: build-fixui package
 	@echo "  bin        $(BRIDGE)"
 	@echo "  tarball    $(DIST)"
 	@ls -1 $(DIST)/*.tgz 2>/dev/null | sed 's|^|             |'
-	@echo
-	@echo "  (extension not built — it is off the default path: make build-extension)"
 
 # Three artefacts from one build: the browser half (`dist/core`, `dist/embed` —
 # the compiled ESM + declarations every adapter entry point resolves to), the
@@ -61,9 +57,6 @@ build: build-fixui package
 # for files that are not in the package.
 build-fixui:
 	pnpm --filter fixui build
-
-build-extension:
-	pnpm --filter fix-ui-extension build
 
 # `prepack` rebuilds `dist` first, so a tarball can never be assembled from a
 # stale one. One package, so there is no cross-package version pin that could
@@ -91,9 +84,6 @@ e2e:
 # Runs in the foreground and prints its URL and review token. Ctrl-C to stop.
 run: build-fixui
 	cd $(PROJECT) && node $(BRIDGE) --port $(PORT)
-
-extension-path:
-	@echo "$(EXT)"
 
 clean:
 	rm -rf $(DIST) packages/fixui/dist extension/dist e2e/fixtures/*.js test-results
