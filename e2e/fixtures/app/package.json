@@ -1,0 +1,7 @@
+{
+  "name": "fixui-e2e-app",
+  "private": true,
+  "scripts": {
+    "dev": "vite --port 5173"
+  }
+}

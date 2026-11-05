@@ -27,7 +27,7 @@ help:
 	@echo "  make check            the full gate: typecheck + unit/contract + e2e"
 	@echo "  make typecheck        tsc across every package"
 	@echo "  make test             unit and contract suites"
-	@echo "  make e2e              Playwright suite (needs: pnpm --filter e2e exec playwright install chromium)"
+	@echo "  make e2e              Playwright suite (Playwright chromium, or system Chrome)"
 	@echo
 	@echo "  make run              open the picker in PROJECT=$(PROJECT) (stop with: node $(HELPER) stop)"
 	@echo "  make clean            remove build output"
@@ -78,7 +78,7 @@ run: build-fixui
 	cd $(PROJECT) && node $(HELPER) open
 
 clean:
-	rm -rf $(DIST) packages/fixui/dist extension/dist e2e/fixtures/*.js test-results
+	rm -rf $(DIST) packages/fixui/dist e2e/test-results test-results
 
 distclean: clean
-	rm -rf node_modules packages/*/node_modules extension/node_modules e2e/node_modules
+	rm -rf node_modules packages/*/node_modules e2e/node_modules

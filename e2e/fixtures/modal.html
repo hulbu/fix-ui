@@ -39,7 +39,6 @@
       <button class="close-btn">Close</button>
     </dialog>
 
-    <script src="/fixui.js"></script>
     <script>
       // Everything the page does runs from ONE capture-phase listener on
       // `document` — the hard case the picker was built against. A picker
@@ -62,18 +61,6 @@
         },
         true,
       );
-
-      const params = new URLSearchParams(location.search);
-      const bridgeUrl = params.get("bridge");
-      if (bridgeUrl) {
-        window.fixui = FixUi.initFixUi({
-          bridgeUrl,
-          project: params.get("project") ?? undefined,
-          // The bridge gates its review channel; a real app bakes this in at
-          // build time, a fixture reads it off the URL.
-          token: params.get("token") ?? undefined,
-        });
-      }
     </script>
   </body>
 </html>

@@ -1,16 +1,15 @@
 import { defineConfig } from "@playwright/test";
+import { pickBrowser } from "./browser.mjs";
 
 /**
- * One chromium project, one worker: every spec spawns a real bridge daemon and
- * the extension spec launches its own persistent context. Parallelism would buy
- * seconds and cost determinism.
+ * One chromium project, one worker: every test starts a real fixui helper in
+ * its own temp app and serves that app itself. Parallelism would buy seconds
+ * and cost determinism.
  */
-const PORT = Number(process.env.FIXUI_E2E_PORT ?? 4399);
-
 export default defineConfig({
   testDir: "./tests",
-  // Builds the bridge, the extension and the fixture bundles from source — a
-  // green run has to be about the working tree, not a stale dist.
+  // Builds packages/fixui/dist from source — a green run has to be about the
+  // working tree, not a stale dist.
   globalSetup: "./global-setup.ts",
   fullyParallel: false,
   workers: 1,
@@ -20,15 +19,8 @@ export default defineConfig({
   timeout: 30_000,
   expect: { timeout: 10_000 },
   use: {
-    baseURL: `http://127.0.0.1:${PORT}`,
     browserName: "chromium",
+    channel: pickBrowser()?.channel,
     trace: "retain-on-failure",
-  },
-  webServer: {
-    command: `node server.mjs ${PORT}`,
-    url: `http://127.0.0.1:${PORT}/basic.html`,
-    reuseExistingServer: !process.env.CI,
-    stdout: "ignore",
-    stderr: "pipe",
   },
 });

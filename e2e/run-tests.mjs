@@ -1,33 +1,21 @@
 /**
  * `pnpm test` for the e2e package.
  *
- * This package is in the workspace, so `pnpm -r test` runs it — and Playwright
- * ships no browser and no install script (pnpm-workspace.yaml allowlists builds
- * for esbuild alone). On a fresh clone that means the repo's headline test
- * command would fail on a missing download rather than on the code.
- *
- * So: no browser, no run. It says exactly what to type, and exits 0 — a suite
- * that cannot run has proved nothing, and pretending otherwise (failing) makes
- * `pnpm -r test` useless as a first command. `pnpm --filter e2e test` after the
- * install line below is the real gate, and CI installs the browser.
+ * Playwright ships no browser and no install script, so on a fresh clone
+ * without Chrome there is nothing to run. Then this says exactly what to type
+ * and exits 0 — failing on a missing download would make `pnpm -r test`
+ * useless as a first command. CI installs the browser, and with it this is the
+ * real gate.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { chromium } from "@playwright/test";
+import { pickBrowser } from "./browser.mjs";
 
 const require = createRequire(import.meta.url);
 
-let browser;
-try {
-  browser = chromium.executablePath();
-} catch {
-  browser = undefined; // older/newer Playwright that refuses to guess
-}
-
-if (!browser || !existsSync(browser)) {
+if (!pickBrowser()) {
   console.log(
-    "e2e: skipped — no Chromium is downloaded for Playwright.\n" +
+    "e2e: skipped — no Chromium is downloaded for Playwright and no Chrome is installed.\n" +
       "     Install it once, then run this suite:\n" +
       "       pnpm --filter e2e exec playwright install chromium\n" +
       "       pnpm --filter e2e test",

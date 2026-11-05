@@ -7,9 +7,6 @@
       body {
         font: 16px/1.5 system-ui, sans-serif;
         margin: 0;
-        /* No scrollbar at the default viewport: the extension spec clicks the
-           picker chip by viewport coordinates (it lives in a closed shadow
-           root, where no selector can reach it). */
         padding: 16px;
       }
       button {
@@ -19,16 +16,6 @@
         border: 1px solid #0003;
         background: #f4f4f5;
         cursor: pointer;
-      }
-      .pricing-card {
-        border: 1px solid #0002;
-        border-radius: 12px;
-        padding: 12px;
-        width: 220px;
-      }
-      .pricing-card h2 {
-        margin: 0;
-        font-size: 18px;
       }
     </style>
   </head>
@@ -44,12 +31,8 @@
     <p>Clicks: <span id="click-count">0</span></p>
     <button id="count-btn">Count</button>
 
-    <div id="react-root"></div>
-
-    <script src="/react-app.js"></script>
-    <script src="/fixui.js"></script>
     <script>
-      // The page's own console error — logged on demand, after the embed
+      // The page's own console error, logged on demand after the picker
       // installed its console buffer, so a note taken later carries it.
       document.getElementById("boom").addEventListener("click", () => {
         console.error("PricingCard: failed to load pricing data");
@@ -59,23 +42,6 @@
       document.getElementById("count-btn").addEventListener("click", () => {
         count.textContent = String(Number(count.textContent) + 1);
       });
-
-      // Only when a bridge is named: the extension spec loads this same page
-      // with no query string and expects nothing but the page itself.
-      const params = new URLSearchParams(location.search);
-      const bridgeUrl = params.get("bridge");
-      if (bridgeUrl) {
-        window.fixui = FixUi.initFixUi({
-          bridgeUrl,
-          project: params.get("project") ?? undefined,
-          // The bridge gates its review channel; a real app bakes this in at
-          // build time, a fixture reads it off the URL.
-          token: params.get("token") ?? undefined,
-          // This page's name in the agent's `list_surfaces`, so a review can be
-          // aimed at this window and no other.
-          label: params.get("label") ?? undefined,
-        });
-      }
     </script>
   </body>
 </html>
