@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -14,6 +14,10 @@ describe("bundles", () => {
       ...src.matchAll(/\bimport\s*["']([^"']+)["']/g),
     ].map((m) => m[1]!);
     expect(specifiers.filter((s) => !s.startsWith("node:"))).toEqual([]);
+  });
+
+  it("dist holds only the two bundles (build cleans it first)", () => {
+    expect(readdirSync(fileURLToPath(new URL("../../dist", import.meta.url))).sort()).toEqual(["fixui.mjs", "page.js"]);
   });
 
   it("page bundle is an IIFE", () => {

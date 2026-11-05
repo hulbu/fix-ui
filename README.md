@@ -56,7 +56,7 @@ One published package, `fixui`, in `packages/fixui`:
 | `src/helper` | The helper CLI (`dist/fixui.mjs`). |
 | `skills/fix` | The `/fix` skill that `fixui init` installs. |
 
-`extension` (Chrome, private) and `e2e` (Playwright, private) are the other workspace packages.
+`e2e` (Playwright, private) is the other workspace package. `extension` (Chrome, private) sits beside them but is not a workspace package.
 
 ## Docs
 
