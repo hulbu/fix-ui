@@ -32,7 +32,6 @@
  * Routes live in a table so later features can register their own and reach
  * shared state through `ctx.server`.
  */
-import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -43,30 +42,25 @@ import {
   type ReviewOutcome,
   type SurfaceDescription,
 } from "./broker.js";
-import {
-  appendEntry,
-  listEntries,
-  removeEntry,
-  resolveProject,
-  type JsonRecord,
-} from "./storage.js";
+import { appendEntry, listEntries, removeEntry, resolveProject } from "./storage.js";
 import { packageVersion } from "./version.js";
+import {
+  CORS_HEADERS,
+  createRouteTable,
+  fail,
+  hasToken,
+  HOST,
+  loopbackHost as isLoopbackHost,
+  readJsonRecord,
+  sendJson,
+  sendPreflight,
+} from "../helper/http.js";
 
-export const HOST = "127.0.0.1";
+export { HOST, MAX_BODY_BYTES, PayloadTooLargeError, readJsonRecord, sendJson } from "../helper/http.js";
 
 /** Comment-line keep-alive for SSE (docs/agent-integration.md): intermediaries
  *  and idle-socket timers must not decide a quiet review is a dead stream. */
 const HEARTBEAT_MS = 15_000;
-
-const CORS_HEADERS: Record<string, string> = {
-  "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-  "access-control-allow-headers": "content-type, x-fixui-token",
-};
-
-/** An entry is read by an LLM every time it is acted on, and buffered here
- *  before it is written; both are reasons a page may not send megabytes. */
-export const MAX_BODY_BYTES = 256 * 1024;
 
 export interface BridgeServerOptions {
   /** 0 lets the OS pick a free port; the bound port lands on `server.port`. */
@@ -122,114 +116,12 @@ export interface BridgeServer {
   stop(): Promise<void>;
 }
 
-interface Route {
-  method: string;
-  segments: string[];
-  handler: RouteHandler;
-}
-
-export function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  const body = JSON.stringify(payload);
-  res.writeHead(status, {
-    ...CORS_HEADERS,
-    "content-type": "application/json; charset=utf-8",
-    "content-length": Buffer.byteLength(body),
-  });
-  res.end(body);
-}
-
-/** Body over `MAX_BODY_BYTES`. Answered as 413 wherever a route reads a body. */
-export class PayloadTooLargeError extends Error {
-  constructor() {
-    super(`request body exceeds ${MAX_BODY_BYTES} bytes`);
-    this.name = "PayloadTooLargeError";
-  }
-}
-
-/**
- * Read a JSON object body. `null` means "not a JSON object" — malformed,
- * a scalar, an array or empty — which is always a 400 at this boundary;
- * `PayloadTooLargeError` is a 413.
- *
- * Past the cap the chunks are dropped rather than buffered, so the memory this
- * can cost is bounded by the cap plus one chunk however much a caller sends.
- * The stream is still drained to the end: on loopback the wasted bytes are
- * nothing next to answering a caller that is still writing its body with a
- * clean 413 instead of a connection reset.
- */
-export async function readJsonRecord(req: IncomingMessage): Promise<JsonRecord | null> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  let overflowed = false;
-  for await (const chunk of req) {
-    const buffer = chunk as Buffer;
-    size += buffer.length;
-    if (size > MAX_BODY_BYTES) {
-      overflowed = true;
-      chunks.length = 0;
-      continue;
-    }
-    chunks.push(buffer);
-  }
-  if (overflowed) throw new PayloadTooLargeError();
-  if (chunks.length === 0) return null;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
-  return parsed as JsonRecord;
-}
-
 function isFilledString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
 function isPositiveNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
-}
-
-function normalizePath(pathname: string): string {
-  return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
-}
-
-function decodeSegment(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value; // an undecodable escape is just an id that matches nothing
-  }
-}
-
-function matchRoute(route: Route, segments: string[]): Record<string, string> | null {
-  if (route.segments.length !== segments.length) return null;
-  const params: Record<string, string> = {};
-  for (const [index, expected] of route.segments.entries()) {
-    const actual = segments[index]!;
-    if (!expected.startsWith(":")) {
-      if (expected !== actual) return null;
-      continue;
-    }
-    if (actual === "") return null;
-    params[expected.slice(1)] = decodeSegment(actual);
-  }
-  return params;
-}
-
-function errorText(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
-
-/** Answer a failed request. Inbox failures land here: the message names the
- *  path the bridge tried (docs/design.md "Error handling"). */
-function fail(res: ServerResponse, cause: unknown): void {
-  if (res.headersSent) res.end();
-  else if (cause instanceof PayloadTooLargeError) {
-    sendJson(res, 413, { ok: false, error: errorText(cause) });
-  } else sendJson(res, 500, { ok: false, error: errorText(cause) });
 }
 
 const INVALID_PROJECT = "project must be an absolute path to an existing directory";
@@ -290,20 +182,8 @@ function describeFrom(url: URL): SurfaceDescription {
   return describe;
 }
 
-/** Constant-time compare that tolerates unequal lengths. */
-function secretEquals(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  // timingSafeEqual throws on a length mismatch, and the length of a token is
-  // not the secret — compare against a same-length buffer, then require equal
-  // lengths, so a wrong guess costs the same time whatever its length.
-  const padded = Buffer.alloc(b.length);
-  a.copy(padded);
-  return timingSafeEqual(padded, b) && a.length === b.length;
-}
-
 export function createBridgeServer(opts: BridgeServerOptions): BridgeServer {
-  const routes: Route[] = [];
+  const routes = createRouteTable<RouteHandler>();
   const broker = createReviewBroker();
   const heartbeatMs = opts.heartbeatMs ?? HEARTBEAT_MS;
   const inboxListeners = new Set<(project: string) => void>();
@@ -337,7 +217,7 @@ export function createBridgeServer(opts: BridgeServerOptions): BridgeServer {
     broker,
 
     route(method, pattern, handler) {
-      routes.push({ method, segments: normalizePath(pattern).split("/"), handler });
+      routes.add(method, pattern, handler);
     },
 
     onInboxChange(listener) {
@@ -379,39 +259,14 @@ export function createBridgeServer(opts: BridgeServerOptions): BridgeServer {
     },
   };
 
-  /**
-   * DNS rebinding is the attack this closes: a name the attacker controls that
-   * resolves to 127.0.0.1 makes the browser treat the daemon as same-origin,
-   * and every CORS decision above becomes irrelevant. A browser always sends
-   * the *name it dialed* as `Host`, so refusing anything but loopback refuses
-   * exactly that — and costs a legitimate caller nothing.
-   */
-  function loopbackHost(req: IncomingMessage): boolean {
-    const host = req.headers.host;
-    if (typeof host !== "string") return false;
-    // The port is part of the check: a rebound name on the right port is still
-    // the wrong name. Port 80 is allowed to be implicit, as HTTP requires.
-    const allowed =
-      boundPort === 80
-        ? ["127.0.0.1", "localhost", "127.0.0.1:80", "localhost:80"]
-        : [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`];
-    return allowed.includes(host.toLowerCase());
-  }
-
   /** The review channel's gate. No configured token → open (tests only). */
   function authorized(req: IncomingMessage, url: URL): boolean {
-    const expected = opts.token;
-    if (expected === undefined || expected === "") return true;
-    // `?token=` as well as the header: `EventSource` cannot set headers, and a
-    // header would cost the verdict POST a CORS preflight for nothing.
-    const header = req.headers["x-fixui-token"];
-    const provided = url.searchParams.get("token") ?? (typeof header === "string" ? header : null);
-    return provided !== null && secretEquals(provided, expected);
+    return hasToken(req, url, opts.token);
   }
 
   async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", `http://${HOST}:${boundPort}`);
-    if (!loopbackHost(req)) {
+    if (!isLoopbackHost(req, boundPort)) {
       return sendJson(res, 403, {
         ok: false,
         error: "fixui serves 127.0.0.1 and localhost only",
@@ -419,26 +274,22 @@ export function createBridgeServer(opts: BridgeServerOptions): BridgeServer {
     }
     if (req.method === "OPTIONS") {
       // Preflight for every route, including the ones registered later.
-      res.writeHead(204, CORS_HEADERS);
-      res.end();
+      sendPreflight(res);
       return;
     }
 
-    const segments = normalizePath(url.pathname).split("/");
-    for (const route of routes) {
-      if (route.method !== req.method) continue;
-      const params = matchRoute(route, segments);
-      if (!params) continue;
+    const matched = routes.match(req.method, url.pathname);
+    if (matched) {
       const ctx: RouteContext = {
         req,
         res,
         url,
-        params,
+        params: matched.params,
         server: api,
         json: (status, payload) => sendJson(res, status, payload),
       };
       try {
-        await route.handler(ctx);
+        await matched.handler(ctx);
       } catch (cause) {
         fail(res, cause);
       }
