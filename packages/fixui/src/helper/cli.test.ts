@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,6 +114,32 @@ describe("fixui CLI", () => {
     expect(polled.code).toBe(1);
     expect(polled.json.ok).toBe(false);
     expect(polled.json._instructions).toContain("fixui live");
+  });
+
+  it("poll reports the helper down when it dies mid-poll", async () => {
+    expect((await fixui("live")).json.ok).toBe(true);
+    const { pid } = await serverInfo();
+    const pending = fixui("poll", "--timeout", "5000");
+    await new Promise((r) => setTimeout(r, 300)); // let the poll reach the helper
+    process.kill(pid, "SIGKILL");
+    const polled = await pending;
+    expect(polled.code).toBe(1);
+    expect(polled.json.ok).toBe(false);
+    expect(polled.json._instructions).toContain("fixui live");
+  });
+
+  it("open replaces a stale helper", async () => {
+    await mkdir(stateDir(root), { recursive: true });
+    // A pid that cannot be ours and a port nothing answers on.
+    const stale = { v: 1, port: 1, token: "stale", pid: 2 ** 22 + 1, mode: "collect", startedAt: "2026-01-01T00:00:00.000Z" };
+    await writeFile(join(stateDir(root), "server.json"), JSON.stringify(stale));
+    const opened = await fixui("open");
+    expect(opened.json.ok).toBe(true);
+    expect(opened.json.injectedInto).toEqual(["index.html"]);
+    const info = await serverInfo();
+    expect(info.pid).not.toBe(stale.pid);
+    expect(info.token).not.toBe("stale");
+    expect((await fixui("status")).json.helper).toBe("up");
   });
 
   it("notes works with helper down", async () => {

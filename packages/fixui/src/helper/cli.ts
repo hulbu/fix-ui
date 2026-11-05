@@ -142,6 +142,15 @@ async function ensureHelper(appRoot: string, mode: HelperMode): Promise<ServerIn
   return (await liveHelper(appRoot)) ?? (await spawnHelper(appRoot, mode));
 }
 
+const CONNECTION_ERRORS = new Set(["ECONNREFUSED", "ECONNRESET", "EPIPE"]);
+
+/** A connection error means the helper is gone; anything else is a real failure. */
+function helperGone(cause: unknown): Output {
+  if (!CONNECTION_ERRORS.has((cause as NodeJS.ErrnoException).code ?? "")) throw cause;
+  const error = `lost the fix-ui helper: ${cause instanceof Error ? cause.message : String(cause)}`;
+  return { ok: false, error, _instructions: say.helperDown() };
+}
+
 // --- commands -----------------------------------------------------------------
 
 async function pageUrlHint(appRoot: string): Promise<string> {
@@ -161,7 +170,10 @@ async function startSession(appRoot: string, mode: HelperMode): Promise<Output> 
   await ensureGitignore(appRoot);
   const helper = await ensureHelper(appRoot, mode);
   if (!helper) return { ok: false, error: "the fix-ui helper did not start", _instructions: say.helperFailed() };
-  await call(helper.port, helper.token, "POST", "/mode", { mode });
+  const switched = await call(helper.port, helper.token, "POST", "/mode", { mode }).catch(() => undefined);
+  if (switched?.status !== 200) {
+    return { ok: false, error: `the fix-ui helper did not switch to ${mode} mode`, _instructions: say.helperFailed() };
+  }
   let injectedInto: string[];
   try {
     injectedInto = await inject(appRoot, helper.port, helper.token);
@@ -184,7 +196,13 @@ async function startSession(appRoot: string, mode: HelperMode): Promise<Output> 
 async function poll(appRoot: string, timeout: number): Promise<Output> {
   const helper = await liveHelper(appRoot);
   if (!helper) return { ok: false, error: "the fix-ui helper is not running", _instructions: say.helperDown() };
-  const res = await call(helper.port, helper.token, "GET", `/poll?timeout=${timeout}`);
+  let res: Reply;
+  try {
+    res = await call(helper.port, helper.token, "GET", `/poll?timeout=${timeout}`);
+  } catch (cause) {
+    // The helper died between the check and the answer (crash, idle stop, kill).
+    return helperGone(cause);
+  }
   if (res.status === 409) return { ok: false, error: "another poll is already running", _instructions: say.pollBusy() };
   if (res.status !== 200) return { ok: false, error: res.json?.error ?? `poll failed (${res.status})`, _instructions: say.helperDown() };
   const event = res.json as { type: string; id?: string; entries?: unknown[] };
@@ -206,22 +224,27 @@ async function reply(appRoot: string, id: string, result: string, fixed: string[
     // A batch from `fixui notes`: settled straight on the files, no journal.
     const counts = await settle(appRoot, id, result === "done" ? "all" : (fixed ?? []), summary);
     if (counts.fixed + counts.notFixed === 0) {
-      return { ok: false, error: `no claimed notes in batch ${id}`, _instructions: "Run fixui status to see where things stand." };
+      return { ok: false, error: `no claimed notes in batch ${id}`, _instructions: say.unknownBatch() };
     }
     return { ok: true, ...counts, _instructions: say.afterReply("notes", counts.fixed, counts.notFixed) };
   }
   const helper = await liveHelper(appRoot);
   if (!helper) return { ok: false, error: "the fix-ui helper is not running", _instructions: say.helperDown() };
-  const res = await call(helper.port, helper.token, "POST", `/reply/${encodeURIComponent(id)}`, {
-    result,
-    ...(fixed === undefined ? {} : { fixedIds: fixed }),
-    ...(summary === undefined ? {} : { summary }),
-  });
+  let res: Reply;
+  try {
+    res = await call(helper.port, helper.token, "POST", `/reply/${encodeURIComponent(id)}`, {
+      result,
+      ...(fixed === undefined ? {} : { fixedIds: fixed }),
+      ...(summary === undefined ? {} : { summary }),
+    });
+  } catch (cause) {
+    return helperGone(cause);
+  }
   if (res.status !== 200) {
     return {
       ok: false,
       error: res.json?.error ?? `event ${id} is already answered or is not the next one to answer`,
-      _instructions: "Run fixui poll to get the event that is waiting for an answer.",
+      _instructions: say.replyRejected(),
     };
   }
   const counts = { fixed: res.json?.fixed ?? 0, notFixed: res.json?.notFixed ?? 0 };
@@ -313,7 +336,7 @@ async function serve(appRoot: string, mode: HelperMode): Promise<void> {
   if (!token) throw new UsageError("serve needs FIXUI_TOKEN in the environment");
   const helper = await startHelper({ appRoot, token, mode, pageBundle: join(dirname(self), "page.js") });
   const shutdown = (): void => {
-    void helper.close().then(() => process.exit(0));
+    void helper.close().finally(() => process.exit(0));
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
@@ -369,7 +392,7 @@ async function run(argv: string[]): Promise<Output | undefined> {
     case "stop":
       return stop(appRoot, values["keep-inject"] === true);
     case "init":
-      return { ok: false, error: "init is not available yet", _instructions: "Tell the human fixui init is not available yet." };
+      return { ok: false, error: "init is not available yet", _instructions: say.initUnavailable() };
     default:
       throw new UsageError(command ? `unknown command "${command}"` : "no command given");
   }
@@ -384,7 +407,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     const usage = cause instanceof UsageError || (cause as { code?: string }).code?.startsWith("ERR_PARSE_ARGS");
     out = usage
       ? { ok: false, error: `${message}\n${USAGE}`, _instructions: say.usageError() }
-      : { ok: false, error: message, _instructions: "Tell the human fixui failed and show them the error." };
+      : { ok: false, error: message, _instructions: say.unexpectedError() };
   }
   if (out === undefined) return; // `serve` keeps running
   process.stdout.write(`${JSON.stringify(out)}\n`);

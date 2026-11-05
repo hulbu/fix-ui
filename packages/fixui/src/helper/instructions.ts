@@ -21,7 +21,8 @@ export function afterOpen(pageUrlHint: string): string {
 export function afterLive(pageUrlHint: string): string {
   return (
     `The picker is in the page (live mode). ${pageUrlHint} ` +
-    "Now run fixui poll and wait for it; it returns when the human presses Send or Stop."
+    "Now run fixui poll and wait for it; it returns when the human presses Send or Stop. " +
+    STOP_BEFORE_COMMIT
   );
 }
 
@@ -121,4 +122,20 @@ export function afterResume(released: number, awaitingRedelivery: number, helper
 
 export function usageError(): string {
   return "Run one of the commands shown in error, for example fixui status.";
+}
+
+export function unknownBatch(): string {
+  return "Run fixui status to see where things stand.";
+}
+
+export function replyRejected(): string {
+  return "Run fixui poll to get the event that is waiting for an answer.";
+}
+
+export function initUnavailable(): string {
+  return "Tell the human fixui init is not available yet.";
+}
+
+export function unexpectedError(): string {
+  return "Tell the human fixui failed and show them the error.";
 }
