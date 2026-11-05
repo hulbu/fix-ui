@@ -157,14 +157,76 @@ async function readJson(file: string): Promise<any> {
   }
 }
 
+const DEP_FIELDS = ["dependencies", "devDependencies"] as const;
+
+/** Workspace patterns from package.json `workspaces` and pnpm-workspace.yaml `packages`. */
+async function workspacePatterns(project: string, rootPkg: any): Promise<string[]> {
+  const patterns: string[] = [];
+  const ws = rootPkg?.workspaces;
+  const list = Array.isArray(ws) ? ws : Array.isArray(ws?.packages) ? ws.packages : [];
+  for (const p of list) if (typeof p === "string") patterns.push(p);
+  const yaml = await readFile(join(project, "pnpm-workspace.yaml"), "utf8").catch(() => "");
+  let inPackages = false;
+  for (const line of yaml.split(/\r?\n/)) {
+    if (/^packages\s*:/.test(line)) inPackages = true;
+    else if (/^\S/.test(line)) inPackages = false;
+    else if (inPackages) {
+      const item = /^\s+-\s*["']?([^"'#]+?)["']?\s*(?:#.*)?$/.exec(line);
+      if (item) patterns.push(item[1]!);
+    }
+  }
+  return patterns;
+}
+
+/**
+ * Every package.json worth checking: the root, each folder one level down, and
+ * the workspace packages a simple pattern names (`dir`, `dir/*`). Relative paths.
+ */
+async function packageFiles(project: string, rootPkg: any): Promise<string[]> {
+  const dirs = new Set<string>(["", "*"]);
+  for (const p of await workspacePatterns(project, rootPkg)) {
+    const clean = p.replace(/^\.\//, "").replace(/\/$/, "");
+    if (clean.startsWith("!") || clean.includes("..")) continue;
+    if (/^[^*?[\]{}]+(?:\/\*)?$/.test(clean)) dirs.add(clean);
+  }
+  const files = new Set<string>();
+  for (const d of dirs) {
+    const parent = d === "*" ? "" : d.endsWith("/*") ? d.slice(0, -2) : undefined;
+    if (parent === undefined) {
+      files.add(d === "" ? "package.json" : `${d}/package.json`);
+      continue;
+    }
+    let entries;
+    try {
+      entries = await readdir(join(project, parent), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (e.isDirectory() && !SKIP_DIRS.has(e.name)) files.add(parent === "" ? `${e.name}/package.json` : `${parent}/${e.name}/package.json`);
+    }
+  }
+  return [...files].sort();
+}
+
 async function findLegacy(project: string): Promise<string[]> {
   const found: string[] = [];
 
-  const scripts = (await readJson(join(project, "package.json")))?.scripts;
-  if (scripts && typeof scripts === "object") {
-    for (const [name, cmd] of Object.entries(scripts)) {
-      if (typeof cmd === "string" && /\bfixui\s+dev\b/.test(cmd)) {
-        found.push(`package.json: script "${name}" runs "${cmd}"; change it back to the plain dev command`);
+  const rootPkg = await readJson(join(project, "package.json"));
+  for (const rel of await packageFiles(project, rootPkg)) {
+    const pkg = rel === "package.json" ? rootPkg : await readJson(join(project, rel));
+    if (!pkg || typeof pkg !== "object") continue;
+    const scripts = pkg.scripts;
+    if (scripts && typeof scripts === "object") {
+      for (const [name, cmd] of Object.entries(scripts)) {
+        if (typeof cmd === "string" && /\bfixui\s+dev\b/.test(cmd)) {
+          found.push(`${rel}: script "${name}" runs "${cmd}"; change it back to the plain dev command`);
+        }
+      }
+    }
+    for (const field of DEP_FIELDS) {
+      if (pkg[field]?.fixui !== undefined) {
+        found.push(`${rel}: "fixui" in ${field} is no longer needed (the /fix skill carries its own copy); remove it`);
       }
     }
   }

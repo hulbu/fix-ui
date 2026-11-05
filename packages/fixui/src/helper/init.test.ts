@@ -130,6 +130,24 @@ describe("runInit", () => {
     expect(await readFile(join(project, "next.config.mjs"), "utf8")).toBe(nextConfig);
   });
 
+  it("reports legacy wiring in workspace packages", async () => {
+    await writeFile(join(project, "pnpm-workspace.yaml"), 'packages:\n  - "apps/*"\n  - packages/ui\n');
+    await mkdir(join(project, "apps/web"), { recursive: true });
+    const web = JSON.stringify({ name: "web", scripts: { dev: "fixui dev -- vite" } });
+    await writeFile(join(project, "apps/web/package.json"), web);
+    await mkdir(join(project, "packages/ui"), { recursive: true });
+    await writeFile(join(project, "packages/ui/package.json"), JSON.stringify({ name: "ui", devDependencies: { fixui: "^0.4.0" } }));
+    await mkdir(join(project, "site"));
+    await writeFile(join(project, "site/package.json"), JSON.stringify({ name: "site", dependencies: { fixui: "0.4.0" } }));
+
+    const legacy = (await init()).legacy.join("\n");
+    expect(legacy).toContain('apps/web/package.json: script "dev" runs "fixui dev -- vite"');
+    expect(legacy).toContain("packages/ui/package.json");
+    expect(legacy).toContain("site/package.json");
+    expect(legacy).toContain("fixui");
+    expect(await readFile(join(project, "apps/web/package.json"), "utf8")).toBe(web);
+  });
+
   it("reports nothing legacy in a clean project", async () => {
     expect((await init()).legacy).toEqual([]);
   });
