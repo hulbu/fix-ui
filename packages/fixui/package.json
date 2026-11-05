@@ -1,19 +1,16 @@
 {
   "name": "fixui",
-  "version": "0.4.0",
-  "description": "Point at any UI element in your running app and leave a note for your coding agent. Say \"fix ui\", or \"start a fix ui session\".",
+  "version": "0.5.0",
+  "description": "Point at any UI element in your running app and leave a note for your coding agent. Install once with `npx fixui@latest init`, then say `/fix live`, `/fix ui`, `/fix open` or `/fix close`.",
   "keywords": [
     "fix-ui",
     "feedback",
     "element-picker",
     "devtools",
-    "next",
-    "vite",
-    "react",
-    "mcp",
-    "mcp-server",
     "ai-agent",
-    "coding-agent"
+    "coding-agent",
+    "claude-code",
+    "skill"
   ],
   "homepage": "https://github.com/hulbu/fix-ui#readme",
   "bugs": {
@@ -30,10 +27,11 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "fixui": "./dist/bridge/cli.js"
+    "fixui": "./dist/fixui.mjs"
   },
   "files": [
-    "dist",
+    "dist/fixui.mjs",
+    "dist/page.js",
     "skills/fix",
     "README.md",
     "LICENSE"
@@ -42,25 +40,15 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "build": "pnpm run build:browser && pnpm run build:node && pnpm run build:bundle",
-    "build:browser": "tsc -p tsconfig.browser.json",
-    "build:node": "tsc -p tsconfig.node.json",
-    "build:bundle": "node build.mjs",
+    "build": "node build.mjs",
     "prepack": "pnpm run build",
-    "typecheck": "tsc -p tsconfig.browser.typecheck.json && tsc -p tsconfig.node.typecheck.json",
+    "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"
-  },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
-    "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.4",
     "esbuild": "^0.28.0",
     "jsdom": "^26.0.0",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
     "typescript": "5.9.3",
     "vitest": "^3.2.0"
   }

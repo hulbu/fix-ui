@@ -9,7 +9,7 @@ labels: bug
 **What you expected**
 
 **How to reproduce**
-<!-- Framework and version, and whether the dev server runs under `fixui dev`. -->
+<!-- Framework and version. -->
 
 **Is the chip there?**
 <!-- The orange circle, bottom-right. If it is missing, that is usually the whole story. -->

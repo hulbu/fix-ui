@@ -115,8 +115,8 @@ describe("createTransport", () => {
 
   /**
    * docs/design.md "Error handling": an unwritable inbox is answered with the
-   * path the bridge tried, and the adapter surfaces that verbatim. Reporting it
-   * as an unreachable bridge would be false — the bridge answered — and would
+   * path the helper tried, and the adapter surfaces that verbatim. Reporting it
+   * as an unreachable helper would be false — the helper answered — and would
    * hide the one piece of information the developer needs.
    */
   it("queues when the endpoint answers a non-2xx status, and carries its message back", async () => {
@@ -129,7 +129,7 @@ describe("createTransport", () => {
     expect(JSON.parse(storage.getItem(QUEUE_KEY)!)).toHaveLength(1);
   });
 
-  it("says nothing about a bridge that never answered — only a real answer has a message", async () => {
+  it("says nothing about a helper that never answered — only a real answer has a message", async () => {
     const transport = make({
       endpoint: ENDPOINT,
       fetchImpl: failingFetch(),
@@ -177,7 +177,7 @@ describe("createTransport", () => {
     transport.pending().length = 0;
     expect(transport.pending()).toHaveLength(2);
 
-    // …and it empties as the bridge takes them.
+    // …and it empties as the helper takes them.
     fetchImpl.mockImplementation(async () => jsonResponse({ ok: true }));
     await transport.flush();
     expect(transport.pending()).toEqual([]);

@@ -20,7 +20,7 @@ function fakeTransport(
   queued: FeedbackEntry[] = [],
 ): FakeTransport {
   const created: FeedbackEntry[] = [];
-  /** What the bridge inbox reports — [] both when empty and when unreachable. */
+  /** What the helper inbox reports — [] both when empty and when unreachable. */
   const listed: FeedbackEntry[] = [];
   return {
     created,
@@ -42,7 +42,7 @@ function fakeTransport(
 /** MutationObserver callbacks land on the microtask queue. */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-/** An entry as the bridge's inbox reports it back — what `list()` answers. */
+/** An entry as the helper's inbox reports it back — what `list()` answers. */
 function inboxEntry(id: string, note: string): FeedbackEntry {
   return {
     v: 1,
@@ -786,9 +786,9 @@ describe("createPicker", () => {
   });
 
   /**
-   * docs/design.md "Error handling": "the bridge answers 500 with the path it
+   * docs/design.md "Error handling": "the helper answers 500 with the path it
    * tried; the adapter surfaces the toast verbatim — no silent drops." The
-   * default "Bridge unreachable" toast is both wrong here (the bridge answered)
+   * default "Helper unreachable" toast is both wrong here (the helper answered)
    * and useless (it hides the path).
    */
   it("surfaces the endpoint's own error verbatim instead of blaming the connection", async () => {
@@ -819,7 +819,7 @@ describe("createPicker", () => {
     expect(query(`[${NS}-badge]`)!.textContent).toBe("1"); // the note is still the user's
   });
 
-  it("a queued note survives panel hydration and de-duplicates once the bridge reports it", async () => {
+  it("a queued note survives panel hydration and de-duplicates once the helper reports it", async () => {
     document.body.innerHTML = `<button id="cta">Continue</button>`;
     const transport = fakeTransport({ ok: false, queued: true });
     const picker = make({ transport });
@@ -851,7 +851,7 @@ describe("createPicker", () => {
    * website I lost all comments."
    *
    * A reload builds a NEW picker, so everything it remembered about notes the
-   * bridge had not taken yet is gone. The transport restores those from storage
+   * helper had not taken yet is gone. The transport restores those from storage
    * and keeps retrying them — the notes are safe — but it used to publish only a
    * COUNT, so the picker had nothing to put back on screen. An empty panel over
    * a full queue is the same "no silent drops" failure as the hydrate() bug, one
@@ -860,25 +860,25 @@ describe("createPicker", () => {
   it("restores entries queued before a reload into the panel and the badge, marked as queued", async () => {
     const queued = [inboxEntry("q1", "queued before the reload")];
     // A fresh picker over a transport that came up holding the same queue —
-    // this is the page reload, and the inbox is still empty (bridge down).
+    // this is the page reload, and the inbox is still empty (helper down).
     const picker = make({ transport: fakeTransport({ ok: false, queued: true }, queued) });
     await settle();
 
     // The badge counts them the moment the picker is built — before any panel
-    // is opened, and without waiting on a bridge that is not there.
+    // is opened, and without waiting on a helper that is not there.
     expect(query(`[${NS}-badge]`)!.textContent).toBe("1");
 
     const open = await openPanel();
     const rows = open.querySelectorAll(`[${NS}-row]`);
     expect(rows).toHaveLength(1);
     expect(rows[0]!.textContent).toContain("queued before the reload");
-    // …and they do not pass themselves off as notes the bridge already has.
+    // …and they do not pass themselves off as notes the helper already has.
     expect(rows[0]!.hasAttribute(`${NS}-queued`)).toBe(true);
     expect(rows[0]!.textContent).toContain("Queued — waiting for fix-ui");
     expect(picker.active).toBe(false); // restoring notes arms nothing
   });
 
-  it("shows a restored entry once, not twice, once the bridge confirms it", async () => {
+  it("shows a restored entry once, not twice, once the helper confirms it", async () => {
     const entry = inboxEntry("q1", "queued before the reload");
     const transport = fakeTransport({ ok: false, queued: true }, [entry]);
     make({ transport });

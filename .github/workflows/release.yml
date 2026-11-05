@@ -78,7 +78,7 @@ jobs:
       # `npm`, not `pnpm`: OIDC trusted publishing is an npm CLI feature and
       # pnpm does not perform the token exchange. The only reason this ever used
       # pnpm was rewriting `workspace:*` dependencies, and the single-package
-      # merge left none — `fixui` depends on the MCP SDK and nothing local.
+      # merge left none — `fixui` has no runtime dependencies.
       # `--provenance` records where the artifact was built, which OIDC makes
       # free. `prepack` still builds, whichever CLI runs it.
       - name: Publish

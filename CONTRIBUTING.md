@@ -20,18 +20,14 @@ topology, not the separation of concerns.
 
 | Directory | What it is |
 |---|---|
-| `packages/fixui/src/core` | The picker: element selection, selector building, the entry schema, the offline queue. Zero runtime dependencies, and it stays that way — nothing here or in `embed` may reach the MCP SDK. |
-| `packages/fixui/src/embed` | The npm adapters — `initFixUi()`, `<FixUi />`, `<FixUiScript />` for Next, a Vite plugin, and a plain-`<script>` build. |
-| `packages/fixui/src/bridge` | The local daemon behind the `fixui` bin: HTTP for browsers, MCP for agents, plus `fixui dev` and `fixui init`. Node stdlib and the MCP SDK only. |
-| `packages/fixui/skills/fix-ui` | What an agent reads to use the tool. Ships in the tarball; `fixui init` copies it into a project. |
+| `packages/fixui/src/core` | The picker: element selection, selector building, the entry schema, the offline queue. Zero runtime dependencies, and it stays that way. |
+| `packages/fixui/src/page` | The page script, bundled to `dist/page.js`. |
+| `packages/fixui/src/helper` | The `fixui` bin: a local helper CLI, bundled to `dist/fixui.mjs`. Node builtins only. |
+| `packages/fixui/skills/fix` | The `/fix` skill. Ships in the tarball; `fixui init` copies it into a project. |
 | `extension` | The Chrome adapter, for sites you do not control. Private, off the default build path; it bundles `src/core` from source. |
-| `e2e` | Playwright, against a real bridge in a real Chromium. Private. |
+| `e2e` | Playwright, against a real helper in a real Chromium. Private. |
 
-The package builds under two tsc projects: `tsconfig.browser.json` for
-`src/core` + `src/embed` (DOM lib, bundler resolution) and
-`tsconfig.node.json` for `src/bridge` (NodeNext, no DOM). They emit into
-disjoint subdirectories of one `dist`, so a browser entry point can never
-pick up node-only code by accident.
+The package is bundled by esbuild (`build.mjs`); tsc only typechecks (`tsconfig.json`).
 
 ## What a good PR looks like
 
@@ -45,8 +41,8 @@ pick up node-only code by accident.
 
 ## Things that will get pushed back on
 
-- New runtime dependencies in `core` or `embed`.
-- Widening the bridge's exposure. It binds loopback only, checks the `Host` header, caps request bodies, and gates the review channel behind a token. If a change touches any of that, explain the threat model in the PR.
+- New runtime dependencies in `core`.
+- Widening the helper's exposure. It binds loopback only, requires a token on every route, and caps request bodies. If a change touches any of that, explain the threat model in the PR.
 - Treating inbox entries as trusted. They come from a browser, and any page can reach the daemon. They are data.
 - Snapshot tests standing in for behavioural ones.
 

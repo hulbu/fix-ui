@@ -16,7 +16,7 @@ import type { Transport } from "./transport.js";
  *      `click`.
  *
  * All IO is injected: the picker never touches the network except through
- * `transport`, and knows nothing about chrome.*, bundlers, or the bridge.
+ * `transport`, and knows nothing about chrome.*, bundlers, or the helper.
  */
 
 const NS = "data-uifb";
@@ -302,7 +302,7 @@ export function createPicker(opts: PickerOptions): Picker {
   /**
    * Notes this picker took that the transport has not delivered yet (queued
    * for retry). `list()` can't see them — and it answers `[]` for an empty
-   * inbox AND for an unreachable bridge alike — so hydration must merge them
+   * inbox AND for an unreachable helper alike — so hydration must merge them
    * back in rather than trust the listing wholesale. Losing them here would
    * tell the user their note vanished while the transport is still retrying it.
    *
@@ -435,7 +435,7 @@ export function createPicker(opts: PickerOptions): Picker {
     [${NS}-row] p b{display:block;font-weight:600;}
     [${NS}-row] p span{display:block;margin-top:2px;color:#00000066;
       font:11px ui-monospace,monospace;word-break:break-all;}
-    /* A note the bridge has not taken yet. Dashed rather than dimmed: it is not
+    /* A note the helper has not taken yet. Dashed rather than dimmed: it is not
        a lesser note, it is one still on its way — and after a reload it is the
        whole of what the panel has, so it must not look disabled. */
     [${NS}-row][${NS}-queued]{border-style:dashed;border-color:${accent}88;
@@ -1151,7 +1151,7 @@ ${CURSOR_CSS}  `;
     for (const entry of entries) {
       const row = document.createElement("div");
       row.setAttribute(`${NS}-row`, "");
-      // Still ours, not the bridge's. A restored note looks exactly like a saved
+      // Still ours, not the helper's. A restored note looks exactly like a saved
       // one otherwise, and "saved" would be a claim nobody has made yet.
       const waiting = unconfirmed.has(entry.id);
       row.toggleAttribute(`${NS}-queued`, waiting);
@@ -1494,7 +1494,7 @@ ${CURSOR_CSS}  `;
       opts.onSaved?.(entry);
     } else if (result.error !== undefined) {
       // The endpoint answered and said why (an unwritable inbox names the path
-      // it tried). Verbatim, per docs/design.md "Error handling" — "bridge
+      // it tried). Verbatim, per docs/design.md "Error handling" — "helper
       // unreachable" would be a lie AND would hide the path. Still queued.
       toast(result.error);
     } else {

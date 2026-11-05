@@ -20,7 +20,7 @@ export interface TransportOptions {
   endpoint: string;
   /** The helper's token, sent as `x-fixui-token` on every request when set. */
   token?: string;
-  /** Stamped onto outgoing entries when set (wire-only: the bridge routes on it). */
+  /** Stamped onto outgoing entries when set (wire-only: the helper routes on it). */
   project?: string;
   fetchImpl?: typeof fetch;
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -31,11 +31,11 @@ export interface Transport {
   /**
    * Malformed entries are rejected outright: `{ok:false,queued:false}`, nothing
    * sent. `error` is present only when the endpoint answered and said why — the
-   * caller shows it verbatim rather than guessing "bridge unreachable".
+   * caller shows it verbatim rather than guessing "helper unreachable".
    */
   create(entry: FeedbackEntry): Promise<{ ok: boolean; queued: boolean; error?: string }>;
   list(): Promise<FeedbackEntry[]>;
-  /** Body-style DELETE {id} — works against the bridge AND prototype-style app routes. */
+  /** Body-style DELETE {id} — works against the helper AND prototype-style app routes. */
   remove(id: string): Promise<boolean>;
   /**
    * The entries this transport is holding but has not delivered — including the
@@ -90,7 +90,7 @@ export function createTransport(opts: TransportOptions): Transport {
   }
 
   /** Reads must name the same project the writes do, or the panel lists (and
-   *  deletes from) the bridge's own cwd while entries land somewhere else. */
+   *  deletes from) the helper's own cwd while entries land somewhere else. */
   function listUrl(): string {
     if (!opts.project) return opts.endpoint;
     const separator = opts.endpoint.includes("?") ? "&" : "?";
@@ -150,9 +150,9 @@ export function createTransport(opts: TransportOptions): Transport {
   }
 
   /**
-   * `{ok:false}` with no `error` is "the bridge never answered"; with one, the
-   * bridge answered and that string is its own words (docs/design.md "Error
-   * handling": the adapter surfaces the bridge's message verbatim, so an
+   * `{ok:false}` with no `error` is "the helper never answered"; with one, the
+   * helper answered and that string is its own words (docs/design.md "Error
+   * handling": the adapter surfaces the helper's message verbatim, so an
    * unwritable inbox names the path it tried instead of claiming the daemon is
    * down).
    */
@@ -248,12 +248,12 @@ export function createTransport(opts: TransportOptions): Transport {
         const entries = Array.isArray(body) ? body : (wrapped?.notes ?? wrapped?.entries);
         return Array.isArray(entries) ? (entries as FeedbackEntry[]) : [];
       } catch {
-        return []; // bridge down — the caller shows an empty panel, not an error
+        return []; // helper down — the caller shows an empty panel, not an error
       }
     },
 
     async remove(id) {
-      // The bridge routes the delete on the same wire-level project as create.
+      // The helper routes the delete on the same wire-level project as create.
       const payload = opts.project ? { id, project: opts.project } : { id };
       try {
         const res = await request({ method: "DELETE", headers: headers(true), body: JSON.stringify(payload) });
