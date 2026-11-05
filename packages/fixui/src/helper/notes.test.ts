@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FeedbackEntry } from "../core/entry.js";
-import { InvalidNoteError, addNotes, claim, listNotes, markSent, releaseBatch, settle } from "./notes.js";
+import { InvalidNoteError, addNotes, withLock, claim, listNotes, markSent, releaseBatch, settle } from "./notes.js";
 import { ensureGitignore, findAppRoot, stateDir } from "./paths.js";
 
 const entry = (id: string, over: Partial<FeedbackEntry> = {}): FeedbackEntry => ({
@@ -115,20 +115,34 @@ describe("notes store", () => {
     const { mkdir, utimes } = await import("node:fs/promises");
     const lock = join(stateDir(root), "notes.lock.d");
     await mkdir(lock, { recursive: true });
-    const old = new Date(Date.now() - 60_000);
+    const old = new Date(Date.now() - 120_000);
     await utimes(lock, old, old);
     const N = 20;
-    await Promise.all(Array.from({ length: N }, (_, i) => addNotes(root, [entry(`c${i}`)], "unsent")));
-    expect((await listNotes(root)).map((n) => n.id).sort()).toEqual(
-      Array.from({ length: N }, (_, i) => `c${i}`).sort(),
+    let inside = 0;
+    let maxInside = 0;
+    let entered = 0;
+    await Promise.all(
+      Array.from({ length: N }, () =>
+        withLock(root, async () => {
+          inside++;
+          entered++;
+          maxInside = Math.max(maxInside, inside);
+          await new Promise((r) => setTimeout(r, 2));
+          inside--;
+        }),
+      ),
     );
+    expect(entered).toBe(N);
+    expect(maxInside).toBe(1);
+    await Promise.all(Array.from({ length: N }, (_, i) => addNotes(root, [entry(`c${i}`)], "unsent")));
+    expect((await listNotes(root)).length).toBe(N);
   });
 
   it("recovers from a stale lock", async () => {
     const { mkdir, utimes } = await import("node:fs/promises");
     const lock = join(stateDir(root), "notes.lock.d");
     await mkdir(lock, { recursive: true });
-    const old = new Date(Date.now() - 60_000);
+    const old = new Date(Date.now() - 120_000);
     await utimes(lock, old, old);
     await addNotes(root, [entry("n1")], "unsent");
     expect((await listNotes(root)).length).toBe(1);

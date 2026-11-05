@@ -21,7 +21,7 @@ export class InvalidNoteError extends Error {
 }
 
 const OPEN: NoteStatus[] = ["unsent", "sent", "not-fixed"];
-const LOCK_STALE_MS = 5000;
+const LOCK_STALE_MS = 30_000;
 const LOCK_TIMEOUT_MS = 10_000;
 
 const notesFile = (appRoot: string): string => join(stateDir(appRoot), "notes.jsonl");
@@ -30,7 +30,40 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 const ownerFile = (appRoot: string): string => join(lockDir(appRoot), "owner");
 
-/** Take the lock; returns the owner token that proves it is still ours on release. */
+const errCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
+
+/** Remove a stale lock. Only one breaker at a time (guard dir), and the staleness is re-checked
+ *  under the guard so a lock freshly taken by someone else is never removed. */
+async function breakStale(appRoot: string): Promise<void> {
+  const lock = lockDir(appRoot);
+  const guard = `${lock}.breaker`;
+  try {
+    await mkdir(guard);
+  } catch (error) {
+    if (errCode(error) !== "EEXIST") throw error;
+    // A guard left by a dead breaker must not wedge the lock forever.
+    const age = await stat(guard).then((s) => Date.now() - s.mtimeMs, () => 0);
+    if (age > LOCK_STALE_MS) await rm(guard, { recursive: true, force: true });
+    return;
+  }
+  try {
+    const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, (e: unknown) => {
+      if (errCode(e) === "ENOENT") return 0;
+      throw e;
+    });
+    if (age > LOCK_STALE_MS) {
+      const moved = `${lock}.stale.${process.pid}.${randomUUID()}`;
+      await rename(lock, moved);
+      await rm(moved, { recursive: true, force: true });
+    }
+  } catch (error) {
+    if (errCode(error) !== "ENOENT") throw error;
+  } finally {
+    await rm(guard, { recursive: true, force: true });
+  }
+}
+
+/** Take the lock; returns the owner token. Every failed attempt falls through to the deadline check and sleep. */
 async function acquire(appRoot: string): Promise<string> {
   await mkdir(stateDir(appRoot), { recursive: true });
   const lock = lockDir(appRoot);
@@ -40,58 +73,35 @@ async function acquire(appRoot: string): Promise<string> {
     try {
       await mkdir(lock);
       await writeFile(ownerFile(appRoot), token);
-      // A stale-breaker that raced our mkdir may have moved the directory we just made.
-      if ((await readFile(ownerFile(appRoot), "utf8")) === token) return token;
+      return token;
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      // ENOENT/EINVAL/ENOTDIR: the directory was renamed away under us mid-write.
-      if (code === "ENOENT" || code === "EINVAL" || code === "ENOTDIR") continue;
-      if (code !== "EEXIST") throw error;
-    }
-    try {
-      const seen = await stat(lock);
-      if (Date.now() - seen.mtimeMs > LOCK_STALE_MS) {
-        // Rename, never rmdir in place: rename is atomic, so exactly one waiter wins the
-        // stale lock and the rest get ENOENT instead of deleting a lock someone just took.
-        const moved = `${lock}.stale.${process.pid}.${randomUUID()}`;
+      const code = errCode(error);
+      if (code === "EEXIST") {
         try {
-          await rename(lock, moved);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-          throw error;
+          const age = Date.now() - (await stat(lock)).mtimeMs;
+          if (age > LOCK_STALE_MS) await breakStale(appRoot);
+        } catch (statError) {
+          if (errCode(statError) !== "ENOENT") throw statError;
         }
-        // The path may have been re-created between our stat and rename; if what we moved
-        // is not the directory we judged stale it was a live lock, so put it back.
-        if ((await stat(moved)).ino !== seen.ino) {
-          await rename(moved, lock).catch(() => undefined);
-        } else {
-          await rm(moved, { recursive: true, force: true });
-        }
-        continue;
+      } else if (code !== "ENOENT") {
+        throw error;
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; // released between mkdir and stat
-      throw error;
     }
     if (Date.now() > deadline) throw new Error("timed out waiting for the notes lock");
     await sleep(Math.min(5 + attempt * 5, 50));
   }
 }
 
+/**
+ * Best-effort: remove the lock only if the token is still ours. mtime-based locks keep a narrow
+ * residual: a holder stalled for longer than LOCK_STALE_MS can lose its lock to a breaker.
+ */
 async function release(appRoot: string, token: string): Promise<void> {
-  // Only remove the lock if it is still ours; a stalled holder must not delete its successor's.
   const current = await readFile(ownerFile(appRoot), "utf8").catch(() => undefined);
-  if (current !== token) return;
-  const moved = `${lockDir(appRoot)}.done.${process.pid}.${randomUUID()}`;
-  try {
-    await rename(lockDir(appRoot), moved);
-  } catch {
-    return;
-  }
-  await rm(moved, { recursive: true, force: true });
+  if (current === token) await rm(lockDir(appRoot), { recursive: true, force: true });
 }
 
-async function withLock<T>(appRoot: string, fn: () => Promise<T>): Promise<T> {
+export async function withLock<T>(appRoot: string, fn: () => Promise<T>): Promise<T> {
   const token = await acquire(appRoot);
   try {
     return await fn();
