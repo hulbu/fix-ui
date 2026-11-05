@@ -7,7 +7,7 @@
  * finds of older fix-ui versions in the app's own files it only reports.
  */
 import { constants } from "node:fs";
-import { access, copyFile, cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,11 +76,10 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
   const installed: string[] = [];
   const removed: string[] = [];
 
-  // Replaced wholesale so files a previous version shipped do not linger.
-  await rm(dest, { recursive: true, force: true });
-  await cp(source, dest, { recursive: true, filter: (src) => resolve(src) !== join(source, "prompts") });
-  await mkdir(join(dest, "scripts"), { recursive: true });
-  for (const script of SCRIPTS) await copyFile(join(bundleDir, script), join(dest, "scripts", script));
+  if ((await exists(dest)) && !(await isOurs(dest))) {
+    throw new Error(`fixui init: ${SKILL_DEST} exists and is not fix-ui's; move it aside, then rerun init`);
+  }
+  await installSkill(source, bundleDir, dest);
   installed.push(`${SKILL_DEST}/`);
 
   if ((await exists(join(project, ".pi"))) || (await onPath("pi", opts.path ?? process.env.PATH ?? ""))) {
@@ -103,6 +102,42 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
   }
 
   return { installed, removed, legacy: await findLegacy(project) };
+}
+
+/** A skill folder fix-ui installed: it carries our script, or its SKILL.md calls it. */
+async function isOurs(dir: string): Promise<boolean> {
+  if (await exists(join(dir, "scripts", "fixui.mjs"))) return true;
+  const skill = await readFile(join(dir, "SKILL.md"), "utf8").catch(() => "");
+  return skill.includes("fixui.mjs");
+}
+
+/**
+ * Built beside `dest` and swapped in by rename, so a copy that fails half-way
+ * leaves the previous skill in place. Replaced wholesale so files an older
+ * version shipped do not linger.
+ */
+async function installSkill(source: string, bundleDir: string, dest: string): Promise<void> {
+  const fresh = `${dest}.fixui-new`;
+  const old = `${dest}.fixui-old`;
+  await rm(fresh, { recursive: true, force: true });
+  await rm(old, { recursive: true, force: true });
+  try {
+    await cp(source, fresh, { recursive: true, filter: (src) => resolve(src) !== join(source, "prompts") });
+    await mkdir(join(fresh, "scripts"), { recursive: true });
+    for (const script of SCRIPTS) await copyFile(join(bundleDir, script), join(fresh, "scripts", script));
+  } catch (error) {
+    await rm(fresh, { recursive: true, force: true });
+    throw error;
+  }
+  const hadOld = await exists(dest);
+  if (hadOld) await rename(dest, old);
+  try {
+    await rename(fresh, dest);
+  } catch (error) {
+    if (hadOld) await rename(old, dest);
+    throw error;
+  }
+  await rm(old, { recursive: true, force: true });
 }
 
 // --- legacy wiring (reported, never edited) ----------------------------------

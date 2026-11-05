@@ -128,6 +128,18 @@ describe("fixui CLI", () => {
     expect(polled.json._instructions).toContain("fixui live");
   });
 
+  it("stop during a poll ends it as closed, not as helper down", async () => {
+    expect((await fixui("live")).json.ok).toBe(true);
+    const pending = fixui("poll", "--timeout", "5000");
+    await new Promise((r) => setTimeout(r, 300)); // let the poll reach the helper
+    expect((await fixui("stop")).json.ok).toBe(true);
+    const polled = await pending;
+    expect(polled.code).toBe(0);
+    expect(polled.json.type).toBe("closed");
+    expect(polled.json._instructions).toContain("do not restart it");
+    expect(polled.json._instructions).not.toContain("fixui live");
+  });
+
   it("open replaces a stale helper", async () => {
     await mkdir(stateDir(root), { recursive: true });
     // A pid that cannot be ours and a port nothing answers on.

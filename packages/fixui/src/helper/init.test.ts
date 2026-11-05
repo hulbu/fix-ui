@@ -142,6 +142,21 @@ describe("runInit", () => {
     expect(result.removed).toEqual([".claude/skills/fix-ui/"]);
   });
 
+  it("refuses to replace a .claude/skills/fix that is not fix-ui's", async () => {
+    const other = join(project, ".claude/skills/fix");
+    await mkdir(other, { recursive: true });
+    await writeFile(join(other, "SKILL.md"), "---\nname: fix\n---\nSomeone else's skill.\n");
+    await expect(init()).rejects.toThrow(/not fix-ui's; move it aside/);
+    expect(await readFile(join(other, "SKILL.md"), "utf8")).toContain("Someone else's skill.");
+    expect(await exists(join(other, "scripts"))).toBe(false);
+  });
+
+  it("leaves no temp folders behind", async () => {
+    await init();
+    await init();
+    expect((await readdir(join(project, ".claude/skills"))).sort()).toEqual(["fix"]);
+  });
+
   it("drops files a previous version installed", async () => {
     await init();
     await writeFile(join(project, ".claude/skills/fix/stale.md"), "old");
@@ -191,5 +206,18 @@ describe("fixui init (CLI)", () => {
     expect(json.legacy).toEqual([]);
     expect(json._instructions).toMatch(/\/fix live/);
     expect(await exists(join(project, ".claude/skills/fix/scripts/fixui.mjs"))).toBe(true);
+  });
+
+  it("prints ok:false when the skill folder is someone else's", async () => {
+    await mkdir(join(project, ".claude/skills/fix"), { recursive: true });
+    await writeFile(join(project, ".claude/skills/fix/SKILL.md"), "other\n");
+    const json = await new Promise<any>((resolve) => {
+      execFile(process.execPath, [CLI, "init", "--project", project], { env: { ...process.env, PATH: emptyPath, HOME: join(codexHome, "..") } }, (error, stdout) =>
+        resolve({ code: error ? 1 : 0, ...JSON.parse(stdout) }),
+      );
+    });
+    expect(json.code).toBe(1);
+    expect(json.ok).toBe(false);
+    expect(json.error).toMatch(/not fix-ui's/);
   });
 });

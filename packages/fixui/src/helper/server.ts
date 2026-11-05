@@ -78,6 +78,9 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
 
   const sseClients = new Set<ServerResponse>();
   let pollActive = false;
+  /** The waiting poll's response, answered `closed` on shutdown so the agent knows it was a stop, not a crash. */
+  let pollRes: ServerResponse | undefined;
+  let shuttingDown = false;
   let idleTimer: NodeJS.Timeout | undefined;
 
   // Wake-ups carry a sequence number so a send that lands between a poller's
@@ -253,6 +256,7 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
   routes.add("GET", "/poll", async ({ url, res }) => {
     if (pollActive) return sendJson(res, 409, { ok: false, error: "another poll is active" });
     pollActive = true;
+    pollRes = res;
     refreshIdle();
 
     let gone = false;
@@ -265,11 +269,13 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
     const deadline = Date.now() + timeout;
 
     try {
-      while (!gone) {
+      while (!gone && !shuttingDown) {
         const seq = wakeSeq;
         const event = await nextUnacked(appRoot);
+        if (shuttingDown) return; // close() has answered this poll
         if (event?.type === "stop") {
           await markDelivered(appRoot, event.id);
+          if (res.headersSent) return; // answered closed meanwhile; the journal redelivers
           return sendJson(res, 200, { type: "stop", id: event.id });
         }
         if (event?.type === "send") {
@@ -284,6 +290,7 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
             await ack(appRoot, event.id, "skipped");
             continue;
           }
+          if (res.headersSent) return; // answered closed meanwhile; the journal redelivers
           broadcast({ state: "working" });
           return sendJson(res, 200, { type: "send", id: event.id, entries: notes });
         }
@@ -293,6 +300,7 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
       }
     } finally {
       pollActive = false;
+      if (pollRes === res) pollRes = undefined;
       refreshIdle();
     }
   });
@@ -363,6 +371,15 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
   function close(): Promise<void> {
     closing ??= (async () => {
       if (idleTimer) clearTimeout(idleTimer);
+      shuttingDown = true;
+      const waiting = pollRes;
+      if (waiting && !waiting.headersSent && !waiting.destroyed) {
+        await new Promise<void>((resolve) => {
+          waiting.once("finish", resolve);
+          waiting.once("close", resolve);
+          sendJson(waiting, 200, { type: "closed" });
+        });
+      }
       for (const client of sseClients) client.end();
       sseClients.clear();
       wake(); // release a waiting poll so its socket can close

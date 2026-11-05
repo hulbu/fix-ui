@@ -209,11 +209,13 @@ async function poll(appRoot: string, timeout: number): Promise<Output> {
   if (res.status !== 200) return { ok: false, error: res.json?.error ?? `poll failed (${res.status})`, _instructions: say.helperDown() };
   const event = res.json as { type: string; id?: string; entries?: unknown[] };
   const instructions =
-    event.type === "send"
-      ? say.onSend(event.id!, event.entries?.length ?? 0)
-      : event.type === "stop"
-        ? say.onStop(event.id!)
-        : say.onTimeout();
+    event.type === "closed"
+      ? say.onClosed()
+      : event.type === "send"
+        ? say.onSend(event.id!, event.entries?.length ?? 0)
+        : event.type === "stop"
+          ? say.onStop(event.id!)
+          : say.onTimeout();
   return { ...event, _instructions: instructions };
 }
 

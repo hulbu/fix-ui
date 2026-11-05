@@ -141,6 +141,15 @@ describe("helper server", () => {
     expect((await call(port, "GET", "/poll?timeout=30")).json).toEqual({ type: "timeout" });
   });
 
+  it("a pending poll is answered closed when the helper closes", async () => {
+    const port = await start({ mode: "live" });
+    const pending = call(port, "GET", "/poll?timeout=5000");
+    await new Promise((r) => setTimeout(r, 50));
+    await helper!.close();
+    helper = undefined;
+    expect(await pending).toEqual({ status: 200, json: { type: "closed" } });
+  });
+
   it("a second concurrent poll is refused", async () => {
     const port = await start({ mode: "live" });
     const first = call(port, "GET", "/poll?timeout=300");

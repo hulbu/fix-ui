@@ -19,7 +19,7 @@ Requested mode: `$ARGUMENTS`
 | `live` | Read [live.md](live.md) and follow it exactly. |
 | `ui` | Read [ui.md](ui.md) and follow it. |
 | `open` | Read [open.md](open.md) and follow it. |
-| `close` | Run `node "<skill-dir>/scripts/fixui.mjs" stop`, then tell the human in one line that the picker is out of the page and fix-ui is stopped. |
+| `close` | If a background `fixui poll` task is running, stop that task first if your harness allows. Then run `node "${CLAUDE_SKILL_DIR}/scripts/fixui.mjs" stop` and tell the human in one line that the picker is out of the page and fix-ui is stopped. Ignore any poll result that arrives after that (`closed`, or helper down): never restart live mode unless the human asks. |
 | none, or anything else | Reply with these four lines and nothing else: |
 
 ```
@@ -31,19 +31,23 @@ Requested mode: `$ARGUMENTS`
 
 ## The script
 
-`<skill-dir>` is the folder that holds this SKILL.md. In Claude Code that is
-`${CLAUDE_SKILL_DIR}` (the "Base directory for this skill" shown when the skill
-loads); otherwise it is `.claude/skills/fix` in the project. Every command is:
+Every command is:
 
 ```bash
-node "<skill-dir>/scripts/fixui.mjs" <command>
+node "${CLAUDE_SKILL_DIR}/scripts/fixui.mjs" <command>
 ```
 
-The CLI's `_instructions` say `fixui <command>`. That means this same script:
-run `node "<skill-dir>/scripts/fixui.mjs" <command>`. Never `npx fixui` for these.
+The other files in this folder write the same thing as
+`node "<skill-dir>/scripts/fixui.mjs" <command>`. `<skill-dir>` is the folder
+that holds this SKILL.md: `${CLAUDE_SKILL_DIR}` in Claude Code (also shown as
+"Base directory for this skill" when the skill loads), otherwise
+`.claude/skills/fix` in the project.
 
-Run it from the app's directory. In a monorepo, pass `--target <app dir>` to
-`open` and `live`.
+The CLI's `_instructions` say `fixui <command>`. That means this same script.
+Never `npx fixui` for these.
+
+Run every command from the project root. When the app is not the project root
+(a monorepo), pass `--target <app dir>` to `open` and `live`.
 
 ## The contract
 
@@ -78,19 +82,20 @@ human to run `/fix close`) first.
 
 `poll` waits up to 600000 ms (10 minutes) for the human to press Send or Stop.
 
-- **Claude Code:** start `node "<skill-dir>/scripts/fixui.mjs" poll` with the
-  Bash tool's `run_in_background: true`. Then wait for the completion
-  notification and read the JSON from the task output. Never give the poll a
-  short Bash timeout, never sleep-and-check the output file, never run it in the
-  foreground. As soon as you have handled the result, start the next background
-  poll.
+- **Claude Code:** start `node "${CLAUDE_SKILL_DIR}/scripts/fixui.mjs" poll`
+  with the Bash tool's `run_in_background: true`. Then end your turn; Claude
+  Code wakes you when the poll finishes. Read the JSON from the task output.
+  Never give the poll a short Bash timeout, never sleep, never watch or
+  re-check the output file with any tool, never run it in the foreground. As
+  soon as you have handled the result, start the next background poll.
 - **Codex, pi and others:** run `poll` in the foreground and keep reading it
   until it returns. If the harness kills commands sooner than 10 minutes, pass
   `--timeout <ms>` a little below that limit; a `timeout` result just means poll
   again.
 
 Run one poll at a time. If `poll` says another poll is running, wait for that
-one.
+one. A poll that returns `type: "closed"` means fix-ui was stopped: live mode is
+over, do not poll again.
 
 ## Report in the terminal
 

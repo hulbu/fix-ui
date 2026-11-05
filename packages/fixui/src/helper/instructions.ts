@@ -40,6 +40,10 @@ export function onStop(id: string): string {
   return `The human stopped the live session. Run fixui reply ${id} done, then run fixui stop.`;
 }
 
+export function onClosed(): string {
+  return "fix-ui was stopped. Live mode is over — do not restart it and do not poll again.";
+}
+
 export function onTimeout(): string {
   return "Run fixui poll again.";
 }

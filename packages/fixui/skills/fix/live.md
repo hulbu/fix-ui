@@ -15,7 +15,8 @@ the human pressing Send into nothing.
 
 1. If `.fix-ui/` exists in the app, run `fixui status`. If it reports claimed
    notes that are not answered, run `fixui resume` and follow its `_instructions`.
-2. Run `fixui live` (add `--target <app dir>` in a monorepo).
+2. From the project root, run `fixui live` (add `--target <app dir>` when the app
+   is not the project root, as in a monorepo).
    - `ok: false` about the layout (no target, anchor not found): follow
      [setup.md](setup.md), then run `fixui live` again.
    - Any other `ok: false`: do what `_instructions` says and stop.
@@ -27,12 +28,14 @@ the human pressing Send into nothing.
 
 ```
 LOOP:
-  fixui poll            # Claude Code: background task, wait for the notification
+  fixui poll            # Claude Code: background task, end turn, woken on completion
   read the JSON; dispatch on "type"
 
-  "send"    → fix every entry; fixui reply <id> …; print ✓/⚠ lines; LOOP
+  "send"    → fix every entry; fixui reply <id> …; LOOP (start the next poll),
+              then print ✓/⚠ lines while it waits
   "timeout" → LOOP
   "stop"    → fixui reply <id> done; fixui stop; one line "fix-ui stopped"; END
+  "closed"  → fix-ui was stopped; END (do not restart, do not poll)
   ok:false  → see "When poll fails"
 ```
 
@@ -57,12 +60,14 @@ The event is `{ type: "send", id, entries: [...] }`. Each entry has `id`,
    - all fixed: `fixui reply <id> done --summary "<one line>"`
    - some fixed: `fixui reply <id> partial --fixed <noteId,noteId> --summary "<what you did>"`
    - none fixed: `fixui reply <id> error --summary "<why>"`
-4. Print one `✓` or `⚠` line per note in the terminal (format in SKILL.md).
-5. Poll again.
+4. Start the next poll (Claude Code: a new background task).
+5. Then print one `✓` or `⚠` line per note in the terminal (format in SKILL.md)
+   and, in Claude Code, end your turn.
 
 ## When poll fails
 
-- `ok: false` and the helper is down (`_instructions` say to run `fixui live`):
+- `ok: false` and the helper is down (`_instructions` say to run `fixui live`),
+  and you did not run `fixui stop` yourself:
   run `fixui live` once, then `fixui poll`. The journal redelivers any batch you
   had not answered, so do not ask the human to press Send again.
 - If that second start or poll fails too: tell the human in one line that the
@@ -72,9 +77,15 @@ The event is `{ type: "send", id, entries: [...] }`. Each entry has `id`,
 
 ## When the human types in the terminal
 
-Anything the human types while live mode runs ends it. Run `fixui stop`, say
-"fix-ui stopped" in one line, then deal with what they typed. If they want to
-continue, they run `/fix live` again.
+Anything the human types while live mode runs ends it.
+
+1. If your harness lets you stop the background `fixui poll` task, stop it.
+2. Run `fixui stop`. Say "fix-ui stopped" in one line, then deal with what they
+   typed.
+3. Any poll result that arrives after you ran `fixui stop` — `closed`, or an
+   `ok: false` saying the helper is down — is ignored. Its `_instructions` do
+   not apply: never restart live mode unless the human asks. If they want to
+   continue, they run `/fix live` again.
 
 ## Before committing
 
