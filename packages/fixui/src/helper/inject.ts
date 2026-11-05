@@ -89,8 +89,15 @@ export async function loadOrCreateConfig(appRoot: string): Promise<InjectConfig>
   return config;
 }
 
-const START_RE = /fix-ui-start/;
-const END_RE = /fix-ui-end/;
+/** The start marker of a block split out of a one-line anchor; remove rejoins that line. */
+const INLINE = "fix-ui-start inline";
+const inlineStart = (marker: string): string => marker.replace("fix-ui-start", INLINE);
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A whole line that is exactly one of `markers`, give or take surrounding whitespace. */
+const markerLine = (markers: string[]): RegExp => new RegExp(`^\\s*(?:${markers.map(escapeRe).join("|")})\\s*$`);
+const START_RE = markerLine([HTML_START, JSX_START, inlineStart(HTML_START), inlineStart(JSX_START)]);
+const END_RE = markerLine([HTML_END, JSX_END]);
 
 /** Split into lines that keep their line endings. */
 const splitLines = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -107,7 +114,18 @@ function stripBlock(text: string, file: string): string {
   const lines = splitLines(text);
   const block = findBlock(lines, file);
   if (!block) return text;
-  return [...lines.slice(0, block[0]), ...lines.slice(block[1] + 1)].join("");
+  const before = lines.slice(0, block[0]);
+  const after = lines.slice(block[1] + 1);
+  const prev = before[before.length - 1];
+  const next = after[0];
+  if (lines[block[0]]!.includes(INLINE) && prev !== undefined && next !== undefined) {
+    // Undo the split: the anchor goes back on the end of the line it came from,
+    // without the indentation inject gave it.
+    const indent = /^[ \t]*/.exec(prev)![0];
+    before[before.length - 1] = prev.replace(/\r?\n$/, "");
+    after[0] = next.startsWith(indent) ? next.slice(indent.length) : next;
+  }
+  return [...before, ...after].join("");
 }
 
 export async function inject(appRoot: string, port: number, token: string): Promise<string[]> {
@@ -119,15 +137,25 @@ export async function inject(appRoot: string, port: number, token: string): Prom
     const lines = splitLines(stripBlock(original, rel));
     const at = lines.findIndex((l) => l.includes(config.insertBefore));
     if (at === -1) throw new AnchorNotFoundError(rel, config.insertBefore);
-    const nl = lines[at]!.endsWith("\r\n") ? "\r\n" : "\n";
-    const indent = /^[ \t]*/.exec(lines[at]!)![0];
+    const line = lines[at]!;
+    const nl = line.endsWith("\r\n") ? "\r\n" : "\n";
+    const indent = /^[ \t]*/.exec(line)![0];
     const inner = config.syntax === "jsx" ? `${indent}  ` : indent;
-    const snippet = config.syntax === "jsx" ? jsxSnippet(port, token) : htmlSnippet(port, token);
+    const column = line.indexOf(config.insertBefore);
+    // `<body …>{children}</body>` on one line: the block must go inside the
+    // body, so split the line at the anchor rather than insert above it.
+    const inline = line.slice(0, column).trim() !== "";
+    let snippet = config.syntax === "jsx" ? jsxSnippet(port, token) : htmlSnippet(port, token);
+    if (inline) snippet = inlineStart(snippet.slice(0, snippet.indexOf("\n"))) + snippet.slice(snippet.indexOf("\n"));
     const block = snippet
       .split("\n")
       .map((l) => `${inner}${l}${nl}`)
       .join("");
-    lines.splice(at, 0, block);
+    if (inline) {
+      lines.splice(at, 1, `${line.slice(0, column)}${nl}`, block, `${indent}${line.slice(column)}`);
+    } else {
+      lines.splice(at, 0, block);
+    }
     await writeFile(path, lines.join(""));
     written.push(rel);
   }
@@ -159,7 +187,7 @@ export async function injectedFiles(appRoot: string): Promise<string[]> {
   const found: string[] = [];
   for (const rel of config.files) {
     try {
-      if (START_RE.test(await readFile(join(appRoot, rel), "utf8"))) found.push(rel);
+      if (splitLines(await readFile(join(appRoot, rel), "utf8")).some((l) => START_RE.test(l))) found.push(rel);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }

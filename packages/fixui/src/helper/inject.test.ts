@@ -2,6 +2,7 @@ import { cp, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { transform } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { AnchorNotFoundError, NoTargetError, UnterminatedBlockError, detectConfig, inject, injectedFiles, remove } from "./inject.js";
 
@@ -94,6 +95,58 @@ describe("inject", () => {
     await writeFile(join(dir, "index.html"), "<body>\n<!-- fix-ui-start -->\n</body>\n");
     await expect(remove(dir)).rejects.toThrow(UnterminatedBlockError);
     await expect(remove(dir)).rejects.toThrow("index.html");
+  });
+
+  it("one-line jsx body: block goes inside <body>, parses as TSX, and remove restores the bytes", async () => {
+    const dir = await copy("next-app");
+    const file = join(dir, "src/app/layout.tsx");
+    const before = [
+      "export default function RootLayout({ children }: { children: React.ReactNode }) {",
+      "  return (",
+      '    <html lang="en">',
+      "      <body className={inter.className}>{children}</body>",
+      "    </html>",
+      "  );",
+      "}",
+      "",
+    ].join("\n");
+    await writeFile(file, before);
+    await inject(dir, 4000, "tok");
+    const text = await readFile(file, "utf8");
+    expect(text.indexOf("fix-ui-start")).toBeGreaterThan(text.indexOf("<body"));
+    expect(text.indexOf("fix-ui-end")).toBeLessThan(text.indexOf("</body>"));
+    expect(text).toContain("      <body className={inter.className}>{children}\n");
+    expect(text).toContain("\n      </body>\n");
+    await expect(transform(text, { loader: "tsx" })).resolves.toBeDefined();
+    expect(await injectedFiles(dir)).toEqual(["src/app/layout.tsx"]);
+    await inject(dir, 4001, "tok"); // reinject over an inline block
+    expect(count(await readFile(file, "utf8"), "fix-ui-start")).toBe(1);
+    expect(await remove(dir)).toEqual(["src/app/layout.tsx"]);
+    expect(await readFile(file, "utf8")).toBe(before);
+  });
+
+  it("one-line html page: block goes inside <body> and remove restores the bytes", async () => {
+    const dir = await copy("vite");
+    const file = join(dir, "index.html");
+    const before = '<!doctype html><html><head><title>x</title></head><body><div id="root"></div></body></html>\r\n';
+    await writeFile(file, before);
+    await inject(dir, 4000, "tok");
+    const text = await readFile(file, "utf8");
+    expect(text.indexOf("<!-- fix-ui-start")).toBeGreaterThan(text.indexOf("<body>"));
+    expect(text.indexOf("<!-- fix-ui-end -->")).toBeLessThan(text.indexOf("</body>"));
+    expect(await remove(dir)).toEqual(["index.html"]);
+    expect(await readFile(file, "utf8")).toBe(before);
+  });
+
+  it("lines that only mention the marker words are never removed", async () => {
+    const dir = await copy("vite");
+    const file = join(dir, "index.html");
+    const before = "<body>\n<p>see fix-ui-start in the docs</p>\n<p>and fix-ui-end too</p>\n</body>\n";
+    await writeFile(file, before);
+    expect(await injectedFiles(dir)).toEqual([]);
+    await inject(dir, 4000, "tok");
+    expect(await remove(dir)).toEqual(["index.html"]);
+    expect(await readFile(file, "utf8")).toBe(before);
   });
 
   it("injectedFiles finds markers", async () => {
