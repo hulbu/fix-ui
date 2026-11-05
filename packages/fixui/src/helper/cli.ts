@@ -14,11 +14,11 @@ import { parseArgs } from "node:util";
 import { HOST } from "./http.js";
 import { AnchorNotFoundError, inject, injectedFiles, NoTargetError, remove } from "./inject.js";
 import * as say from "./instructions.js";
-import { findEvent, delivered, isAcked } from "./journal.js";
+import { ack, findEvent, isAcked, skipUnansweredStops } from "./journal.js";
 import { claim, listNotes, releaseBatch, settle } from "./notes.js";
 import { runInit } from "./init.js";
-import { ensureGitignore, findAppRoot, stateDir } from "./paths.js";
-import { startHelper, type HelperMode } from "./server.js";
+import { ensureGitignore, findAppRoot, rememberTarget, stateDir } from "./paths.js";
+import { MAX_TIMER_MS, startHelper, type HelperMode } from "./server.js";
 
 type Output = Record<string, unknown>;
 
@@ -255,7 +255,37 @@ async function reply(appRoot: string, id: string, result: string, fixed: string[
   return { ok: true, ...counts, _instructions: say.afterReply(event.type, counts.fixed, counts.notFixed) };
 }
 
+/**
+ * Release live batches nobody will answer. A batch stays claimed for
+ * redelivery only while a reachable helper is in live mode; otherwise its notes
+ * go back to open and its event is acked as skipped, so no later poll hands
+ * them out again. With `includeNotesBatches`, `fixui notes` batches (no event)
+ * are released too.
+ */
+async function releaseStale(appRoot: string, includeNotesBatches: boolean): Promise<{ released: number; awaitingRedelivery: number }> {
+  const working = await listNotes(appRoot, ["working"]);
+  const batches = new Map<string, number>();
+  for (const n of working) if (n.batchId) batches.set(n.batchId, (batches.get(n.batchId) ?? 0) + 1);
+  let released = 0;
+  let awaitingRedelivery = 0;
+  if (batches.size === 0) return { released, awaitingRedelivery };
+  const liveSession = (await liveHelper(appRoot))?.mode === "live";
+  for (const [batchId, count] of batches) {
+    const event = await findEvent(appRoot, batchId);
+    if (!event && !includeNotesBatches) continue;
+    const answered = event ? await isAcked(appRoot, batchId) : true;
+    if (event && !answered && liveSession) {
+      awaitingRedelivery += count;
+      continue;
+    }
+    released += await releaseBatch(appRoot, batchId);
+    if (event && !answered) await ack(appRoot, batchId, "skipped");
+  }
+  return { released, awaitingRedelivery };
+}
+
 async function notes(appRoot: string): Promise<Output> {
+  await releaseStale(appRoot, false);
   const batchId = `ui-${randomUUID()}`;
   const entries = await claim(appRoot, "all-open", batchId);
   if (entries.length === 0) return { ok: true, batchId: null, entries: [], _instructions: say.noNotes() };
@@ -282,23 +312,8 @@ async function status(appRoot: string): Promise<Output> {
 }
 
 async function resume(appRoot: string): Promise<Output> {
-  const working = await listNotes(appRoot, ["working"]);
-  const batches = new Map<string, number>();
-  for (const n of working) if (n.batchId) batches.set(n.batchId, (batches.get(n.batchId) ?? 0) + 1);
-  let released = 0;
-  let awaitingRedelivery = 0;
-  for (const [batchId, count] of batches) {
-    const event = await findEvent(appRoot, batchId);
-    // A delivered, unanswered live batch is redelivered by the next poll; releasing it would
-    // let `fixui notes` claim the same notes while the journal still owes them to a poller.
-    if (event && (await delivered(appRoot, batchId)) && !(await isAcked(appRoot, batchId))) {
-      awaitingRedelivery += count;
-    } else {
-      released += await releaseBatch(appRoot, batchId);
-    }
-  }
-  const helper = (await liveHelper(appRoot)) ? "up" : "down";
-  return { ok: true, released, awaitingRedelivery, _instructions: say.afterResume(released, awaitingRedelivery, helper) };
+  const { released, awaitingRedelivery } = await releaseStale(appRoot, true);
+  return { ok: true, released, awaitingRedelivery, _instructions: say.afterResume(released, awaitingRedelivery) };
 }
 
 function alive(pid: number): boolean {
@@ -322,6 +337,9 @@ async function stop(appRoot: string, keepInject: boolean): Promise<Output> {
     }
     const deadline = Date.now() + STOP_TIMEOUT_MS;
     while (alive(helper.pid) && Date.now() < deadline) await sleep(25);
+  } else {
+    // Nobody is polling: a Stop pressed with no agent listening is moot.
+    await skipUnansweredStops(appRoot);
   }
   await rm(serverFile(appRoot), { force: true });
   let removedFrom: string[] = [];
@@ -376,15 +394,29 @@ async function run(argv: string[]): Promise<Output | undefined> {
     return { ok: true, ...result, _instructions: say.afterInit(result.installed, result.removed, result.legacy) };
   }
   const appRoot = await findAppRoot(process.cwd(), values.target);
+  const out = await runCommand(command, rest, values, appRoot);
+  // A second safety net beside the remembered target: follow-ups name the app outright.
+  if (typeof out._instructions === "string" && appRoot !== process.cwd()) {
+    out._instructions = say.withTarget(out._instructions, appRoot);
+  }
+  return out;
+}
+
+async function runCommand(
+  command: string | undefined,
+  rest: string[],
+  values: { target?: string; timeout?: string; fixed?: string; summary?: string; "keep-inject"?: boolean },
+  appRoot: string,
+): Promise<Output> {
   switch (command) {
     case "open":
-      return startSession(appRoot, "collect");
     case "live":
-      return startSession(appRoot, "live");
+      if (values.target !== undefined) await rememberTarget(process.cwd(), appRoot);
+      return startSession(appRoot, command === "live" ? "live" : "collect");
     case "poll": {
       const timeout = values.timeout === undefined ? DEFAULT_POLL_MS : Number(values.timeout);
       if (!Number.isFinite(timeout) || timeout <= 0) throw new UsageError("--timeout must be a positive number of ms");
-      return poll(appRoot, timeout);
+      return poll(appRoot, Math.min(timeout, MAX_TIMER_MS));
     }
     case "reply": {
       const [id, result] = rest;

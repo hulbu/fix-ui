@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FeedbackEntry } from "../core/entry.js";
+import { appendEvent, nextUnacked } from "./journal.js";
 import { addNotes, listNotes } from "./notes.js";
 import { stateDir } from "./paths.js";
 
@@ -35,8 +36,13 @@ afterEach(async () => {
 
 /** Runs the built CLI in the temp app; resolves with the parsed JSON and exit code. */
 function fixui(...args: string[]): Promise<{ code: number; json: any }> {
+  return fixuiIn(root, ...args);
+}
+
+/** Runs the built CLI from `cwd`. */
+function fixuiIn(cwd: string, ...args: string[]): Promise<{ code: number; json: any }> {
   return new Promise((resolve, reject) => {
-    execFile(process.execPath, [CLI, ...args], { cwd: root }, (error, stdout) => {
+    execFile(process.execPath, [CLI, ...args], { cwd }, (error, stdout) => {
       const code = error ? ((error as { code?: number }).code ?? 1) : 0;
       try {
         resolve({ code, json: JSON.parse(stdout) });
@@ -47,12 +53,12 @@ function fixui(...args: string[]): Promise<{ code: number; json: any }> {
   });
 }
 
-async function serverInfo(): Promise<{ port: number; token: string; pid: number }> {
-  return JSON.parse(await readFile(join(stateDir(root), "server.json"), "utf8"));
+async function serverInfo(appRoot = root): Promise<{ port: number; token: string; pid: number }> {
+  return JSON.parse(await readFile(join(stateDir(appRoot), "server.json"), "utf8"));
 }
 
-async function post(path: string, body: unknown): Promise<any> {
-  const { port, token } = await serverInfo();
+async function post(path: string, body: unknown, appRoot = root): Promise<any> {
+  const { port, token } = await serverInfo(appRoot);
   const res = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: "POST",
     headers: { "x-fixui-token": token, "content-type": "application/json" },
@@ -188,6 +194,104 @@ describe("fixui CLI", () => {
     expect(resumed.json).toMatchObject({ ok: true, released: 1, awaitingRedelivery: 0 });
     expect((await listNotes(root)).map((n) => n.status)).toEqual(["sent"]);
     expect(notes.json.batchId).toMatch(/^ui-/);
+  });
+
+  it("--target is sticky: later commands from the same directory act on the app", async () => {
+    const parent = await realpath(await mkdtemp(join(tmpdir(), "fixui-mono-")));
+    const app = join(parent, "app");
+    try {
+      await writeFile(join(parent, "package.json"), JSON.stringify({ scripts: { dev: "mprocs" } }));
+      await cp(FIXTURE, app, { recursive: true });
+      const before = await readFile(join(app, "index.html"));
+
+      const live = await fixuiIn(parent, "live", "--target", "app");
+      expect(live.json).toMatchObject({ ok: true, injectedInto: ["index.html"] });
+      expect(await readFile(join(parent, ".gitignore"), "utf8")).toContain(".fix-ui/");
+
+      const status = await fixuiIn(parent, "status");
+      expect(status.json).toMatchObject({ helper: "up", mode: "live", injectedFiles: ["index.html"] });
+      expect(status.json._instructions).toContain(`--target ${app}`);
+
+      const polled = await fixuiIn(parent, "poll", "--timeout", "100");
+      expect(polled.json.type).toBe("timeout");
+      expect(polled.json._instructions).toBe(`Run fixui poll --target ${app} again.`);
+
+      await addNotes(app, [entry("x")], "sent");
+      const notes = await fixuiIn(parent, "notes");
+      expect(notes.json.entries.map((n: { id: string }) => n.id)).toEqual(["x"]);
+      expect((await fixuiIn(parent, "reply", notes.json.batchId, "done")).json).toMatchObject({ ok: true, fixed: 1 });
+
+      const stopped = await fixuiIn(parent, "stop");
+      expect(stopped.json).toEqual({ ok: true, removedFrom: ["index.html"] });
+      expect(await readFile(join(app, "index.html"))).toEqual(before);
+      // The parent's own dev script never made it an app.
+      expect(await readFile(join(parent, ".fix-ui/server.json"), "utf8").catch(() => "none")).toBe("none");
+      // The pointer outlives stop, so the next session finds the app again.
+      expect((await fixuiIn(parent, "status")).json).toMatchObject({ helper: "down", injectedFiles: [] });
+      expect((await fixuiIn(parent, "open")).json).toMatchObject({ ok: true, appRoot: app });
+    } finally {
+      await fixuiIn(parent, "stop", "--target", "app");
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it("stop mid-batch hands the notes to fixui notes", async () => {
+    expect((await fixui("live")).json.ok).toBe(true);
+    await post("/notes", { entries: [entry("n1")] });
+    await post("/send", { ids: ["n1"] });
+    expect((await fixui("poll", "--timeout", "5000")).json.type).toBe("send");
+    await fixui("stop");
+    const notes = await fixui("notes");
+    expect(notes.json.entries.map((n: { id: string }) => n.id)).toEqual(["n1"]);
+    // The live batch is not redelivered to a later live session.
+    expect((await fixui("live")).json.ok).toBe(true);
+    expect((await fixui("poll", "--timeout", "200")).json.type).toBe("timeout");
+  });
+
+  it("resume with the helper down releases a live batch and never says to start live mode", async () => {
+    expect((await fixui("live")).json.ok).toBe(true);
+    await post("/notes", { entries: [entry("n1")] });
+    await post("/send", { ids: ["n1"] });
+    expect((await fixui("poll", "--timeout", "5000")).json.type).toBe("send");
+    await fixui("stop");
+    const resumed = await fixui("resume");
+    expect(resumed.json).toMatchObject({ ok: true, released: 1, awaitingRedelivery: 0 });
+    expect(resumed.json._instructions).not.toContain("fixui live");
+    expect((await listNotes(root)).map((n) => n.status)).toEqual(["sent"]);
+    expect(await nextUnacked(root)).toBeUndefined();
+  });
+
+  it("resume with a live helper keeps the batch for redelivery", async () => {
+    expect((await fixui("live")).json.ok).toBe(true);
+    await post("/notes", { entries: [entry("n1")] });
+    await post("/send", { ids: ["n1"] });
+    const first = await fixui("poll", "--timeout", "5000");
+    const resumed = await fixui("resume");
+    expect(resumed.json).toMatchObject({ ok: true, released: 0, awaitingRedelivery: 1 });
+    expect(resumed.json._instructions).toContain("fixui poll");
+    expect(resumed.json._instructions).not.toContain("fixui live");
+    expect((await fixui("poll", "--timeout", "5000")).json.id).toBe(first.json.id);
+  });
+
+  it("a stale Stop does not end the next live session", async () => {
+    expect((await fixui("live")).json.ok).toBe(true);
+    await post("/stop", {});
+    await fixui("stop");
+    expect((await fixui("live")).json.ok).toBe(true);
+    expect((await fixui("poll", "--timeout", "200")).json.type).toBe("timeout");
+  });
+
+  it("a stale Stop does not end live mode restarted on the same helper", async () => {
+    expect((await fixui("live")).json.ok).toBe(true);
+    await post("/stop", {});
+    expect((await fixui("live")).json.ok).toBe(true);
+    expect((await fixui("poll", "--timeout", "200")).json.type).toBe("timeout");
+  });
+
+  it("stop with the helper down skips unanswered stops", async () => {
+    await appendEvent(root, { type: "stop", noteIds: [], mode: "live" });
+    expect((await fixui("stop")).json.ok).toBe(true);
+    expect(await nextUnacked(root)).toBeUndefined();
   });
 
   it("unknown subcommand", async () => {

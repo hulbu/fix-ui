@@ -47,7 +47,10 @@ The CLI's `_instructions` say `fixui <command>`. That means this same script.
 Never `npx fixui` for these.
 
 Run every command from the project root. When the app is not the project root
-(a monorepo), pass `--target <app dir>` to `open` and `live`.
+(a monorepo), pass `--target <app dir>` to `open` and `live`. fix-ui remembers
+it (in `.fix-ui/target` where you ran the command), so the other commands find
+the app without it; when `_instructions` name a command with `--target`, run it
+exactly as written.
 
 ## The contract
 

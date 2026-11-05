@@ -110,18 +110,24 @@ export function afterStatus(helper: "up" | "down", injected: boolean, open: numb
   return steps.join(" ");
 }
 
-export function afterResume(released: number, awaitingRedelivery: number, helper: "up" | "down"): string {
+export function afterResume(released: number, awaitingRedelivery: number): string {
   const steps: string[] = [];
-  if (awaitingRedelivery > 0) {
-    steps.push(
-      helper === "up"
-        ? `${plural(awaitingRedelivery, "note")} will be delivered again; run fixui poll.`
-        : `${plural(awaitingRedelivery, "note")} will be delivered again once the helper runs; run fixui live, then fixui poll.`,
-    );
-  }
+  // Only a running live session keeps a batch for redelivery, so this is the live loop's next step.
+  if (awaitingRedelivery > 0) steps.push(`${plural(awaitingRedelivery, "note")} will be delivered again; run fixui poll.`);
   if (released > 0) steps.push(`${plural(released, "note")} are open again; run fixui notes to fix them.`);
   if (steps.length === 0) steps.push("Nothing was left unfinished. Run fixui status to see where things stand.");
   return steps.join(" ");
+}
+
+const FOLLOW_UP = /\bfixui (?:open|live|poll|reply|notes|status|resume|stop)\b/g;
+
+/**
+ * Point every follow-up command in `text` at `appRoot`, for when the app is not
+ * the directory the agent runs commands from.
+ */
+export function withTarget(text: string, appRoot: string): string {
+  const arg = /^[\w./@:+-]+$/.test(appRoot) ? appRoot : JSON.stringify(appRoot);
+  return text.replace(FOLLOW_UP, (cmd) => `${cmd} --target ${arg}`);
 }
 
 export function usageError(): string {

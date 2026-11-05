@@ -1,11 +1,11 @@
 import { request } from "node:http";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FeedbackEntry } from "../core/entry.js";
 import { inject } from "./inject.js";
-import { nextUnacked } from "./journal.js";
+import { appendEvent, nextUnacked } from "./journal.js";
 import { addNotes, claim, listNotes } from "./notes.js";
 import { stateDir } from "./paths.js";
 import { startHelper } from "./server.js";
@@ -365,6 +365,44 @@ describe("helper server", () => {
       expect(sse.messages[3]).toEqual({ mode: "collect", state: "off" });
     } finally {
       sse.close();
+    }
+  });
+
+  it("server.json is readable by its owner only", async () => {
+    await start();
+    expect((await stat(serverJson())).mode & 0o777).toBe(0o600);
+  });
+
+  it("switching to live skips stops nobody answered", async () => {
+    const port = await start();
+    await appendEvent(root, { type: "stop", noteIds: [], mode: "live" });
+    await call(port, "POST", "/mode", { mode: "live" });
+    expect(await nextUnacked(root)).toBeUndefined();
+    expect((await call(port, "GET", "/poll?timeout=50")).json.type).toBe("timeout");
+  });
+
+  it("starting in live mode skips stops nobody answered", async () => {
+    await appendEvent(root, { type: "stop", noteIds: [], mode: "live" });
+    await start({ mode: "live" });
+    expect(await nextUnacked(root)).toBeUndefined();
+  });
+
+  it("clamps huge poll timeouts and idle delays to what setTimeout can hold", async () => {
+    const warnings: string[] = [];
+    const onWarning = (w: Error): void => void warnings.push(w.name);
+    process.on("warning", onWarning);
+    try {
+      const port = await start({ mode: "live", idleMs: 2 ** 31 });
+      const pending = call(port, "GET", `/poll?timeout=${2 ** 40}`);
+      await new Promise((r) => setTimeout(r, 100));
+      await call(port, "POST", "/notes", { entries: [entry("a")] });
+      await call(port, "POST", "/send", { ids: ["a"] });
+      expect((await pending).json.type).toBe("send");
+      await new Promise((r) => setTimeout(r, 50));
+      expect(await exists(serverJson())).toBe(true);
+      expect(warnings).not.toContain("TimeoutOverflowWarning");
+    } finally {
+      process.off("warning", onWarning);
     }
   });
 

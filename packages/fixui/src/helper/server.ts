@@ -23,7 +23,7 @@ import {
   sendPreflight,
 } from "./http.js";
 import { NoTargetError, remove } from "./inject.js";
-import { ack, appendEvent, markDelivered, nextUnacked, type AckResult } from "./journal.js";
+import { ack, appendEvent, markDelivered, nextUnacked, skipUnansweredStops, type AckResult } from "./journal.js";
 import { addNotes, claim, deleteNote, InvalidNoteError, listNotes, markSent, settle, type Note } from "./notes.js";
 import { stateDir } from "./paths.js";
 
@@ -48,6 +48,8 @@ export interface Helper {
 
 const DEFAULT_IDLE_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_POLL_TIMEOUT_MS = 600_000;
+/** The longest delay setTimeout honours; anything longer fires at once. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
 /** SSE comment keep-alive, so idle-socket timers don't drop a quiet page. */
 const HEARTBEAT_MS = 25_000;
 
@@ -69,7 +71,7 @@ const isStringArray = (value: unknown): value is string[] =>
 
 export async function startHelper(opts: HelperOptions): Promise<Helper> {
   const { appRoot, token } = opts;
-  const idleMs = opts.idleMs ?? DEFAULT_IDLE_MS;
+  const idleMs = Math.min(opts.idleMs ?? DEFAULT_IDLE_MS, MAX_TIMER_MS);
   const serverFile = join(stateDir(appRoot), "server.json");
   const startedAt = new Date().toISOString();
   let mode: HelperMode = opts.mode ?? "collect";
@@ -116,7 +118,8 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
     await mkdir(stateDir(appRoot), { recursive: true });
     const info = { v: 1, port, token, pid: process.pid, mode, startedAt };
     const tmp = `${serverFile}.${process.pid}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(info, null, 2)}\n`);
+    // It holds the token: owner-only.
+    await writeFile(tmp, `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
     await rename(tmp, serverFile);
   }
 
@@ -145,6 +148,8 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
     if (closing || mode !== "live" || pollActive || sseClients.size > 0) return;
     idleTimer = setTimeout(() => void close(), idleMs);
   }
+
+  if (mode === "live") await skipUnansweredStops(appRoot);
 
   const routes = createRouteTable<Handler>();
 
@@ -224,6 +229,8 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
       return sendJson(res, 400, { ok: false, error: 'mode must be "live" or "collect"' });
     }
     mode = body.mode;
+    // A new live session starts clean: a Stop from an earlier one must not end it.
+    if (mode === "live") await skipUnansweredStops(appRoot);
     await writeServerFile();
     refreshIdle();
     broadcast(await currentStatus());
@@ -265,7 +272,7 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
       wake();
     });
     const requested = Number(url.searchParams.get("timeout"));
-    const timeout = Number.isFinite(requested) && requested > 0 ? requested : DEFAULT_POLL_TIMEOUT_MS;
+    const timeout = Number.isFinite(requested) && requested > 0 ? Math.min(requested, MAX_TIMER_MS) : DEFAULT_POLL_TIMEOUT_MS;
     const deadline = Date.now() + timeout;
 
     try {

@@ -99,3 +99,21 @@ export async function findEvent(appRoot: string, id: string): Promise<HelperEven
 export async function isAcked(appRoot: string, id: string): Promise<boolean> {
   return (await readLines(appRoot)).some((l) => l.kind === "ack" && l.id === id);
 }
+
+/**
+ * Ack every unanswered `stop` as skipped. A Stop nobody polled for belongs to a
+ * session that is over; left in the journal it would end the next live session
+ * on its first poll.
+ */
+export async function skipUnansweredStops(appRoot: string): Promise<number> {
+  const lines = await readLines(appRoot);
+  const acked = new Set(lines.filter((l) => l.kind === "ack").map((l) => l.id));
+  let skipped = 0;
+  for (const l of lines) {
+    if (l.kind === "event" && l.type === "stop" && !acked.has(l.id)) {
+      await ack(appRoot, l.id, "skipped");
+      skipped++;
+    }
+  }
+  return skipped;
+}

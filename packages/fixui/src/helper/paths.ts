@@ -1,4 +1,4 @@
-import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 const IGNORE_LINE = ".fix-ui/";
@@ -36,11 +36,41 @@ async function hasDevScript(dir: string): Promise<boolean> {
   }
 }
 
-/** `target` if given; else the nearest ancestor of `start` whose package.json has a dev script; else `start`. */
+const pointerFile = (dir: string): string => join(stateDir(dir), "target");
+
+/**
+ * Remember that `--target` sent commands run from `dir` to `appRoot`, so the
+ * follow-up commands (poll, status, stop, …) find the app without it.
+ */
+export async function rememberTarget(dir: string, appRoot: string): Promise<void> {
+  await mkdir(stateDir(dir), { recursive: true });
+  await writeFile(pointerFile(dir), `${appRoot}\n`);
+  await ensureGitignore(dir);
+}
+
+/** The app root a `.fix-ui/target` in `dir` points at, if it names an existing directory. */
+async function rememberedTarget(dir: string): Promise<string | undefined> {
+  let target: string;
+  try {
+    target = (await readFile(pointerFile(dir), "utf8")).trim();
+  } catch {
+    return undefined;
+  }
+  if (target === "") return undefined;
+  const isDir = await stat(target).then((s) => s.isDirectory(), () => false);
+  return isDir ? target : undefined;
+}
+
+/**
+ * `target` if given. Otherwise walk up from `start`; at each level a remembered
+ * `--target` wins, then a package.json with a dev script. Neither anywhere: `start`.
+ */
 export async function findAppRoot(start: string, target?: string): Promise<string> {
-  if (target !== undefined) return resolve(target);
+  if (target !== undefined) return resolve(start, target);
   const from = resolve(start);
   for (let dir = from; ; dir = dirname(dir)) {
+    const remembered = await rememberedTarget(dir);
+    if (remembered !== undefined) return remembered;
     if (await hasDevScript(dir)) return dir;
     if (dirname(dir) === dir) return from;
   }

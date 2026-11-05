@@ -80,9 +80,13 @@ The event is `{ type: "send", id, entries: [...] }`. Each entry has `id`,
 Anything the human types while live mode runs ends it.
 
 1. If your harness lets you stop the background `fixui poll` task, stop it.
-2. Run `fixui stop`. Say "fix-ui stopped" in one line, then deal with what they
+2. If a batch is in progress (you got its `send` but have not replied), answer
+   it first: `fixui reply <id> partial --fixed <noteId,noteId> --summary "<what you did>"`
+   for the notes you finished, or `fixui reply <id> error --summary "stopped by the human"`
+   if you finished none. Unfixed notes stay open for `/fix ui`.
+3. Run `fixui stop`. Say "fix-ui stopped" in one line, then deal with what they
    typed.
-3. Any poll result that arrives after you ran `fixui stop` — `closed`, or an
+4. Any poll result that arrives after you ran `fixui stop` — `closed`, or an
    `ok: false` saying the helper is down — is ignored. Its `_instructions` do
    not apply: never restart live mode unless the human asks. If they want to
    continue, they run `/fix live` again.
