@@ -163,6 +163,16 @@ export async function listNotes(appRoot: string, statuses?: NoteStatus[]): Promi
   return statuses ? notes.filter((n) => statuses.includes(n.status)) : notes;
 }
 
+/** Remove a note the human took back. Only `unsent` and `sent` qualify: once an agent has a note, it stays. */
+export async function deleteNote(appRoot: string, id: string): Promise<boolean> {
+  return mutate(appRoot, (notes) => {
+    const at = notes.findIndex((n) => n.id === id && (n.status === "unsent" || n.status === "sent"));
+    if (at === -1) return false;
+    notes.splice(at, 1);
+    return true;
+  });
+}
+
 export async function markSent(appRoot: string, ids: string[]): Promise<Note[]> {
   return mutate(appRoot, (notes, now) => {
     const moved: Note[] = [];

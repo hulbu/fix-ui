@@ -695,6 +695,22 @@ describe("createPicker", () => {
     expect(line()).toBe("fix-ui is off — run /fix open");
   });
 
+  it("clearStatus() takes the status line away", async () => {
+    const picker = make({ transport: fakeTransport() });
+    const open = await openPanel();
+    picker.setStatus({ state: "waiting" });
+    expect(open.querySelector(`[${NS}-status]`)!.textContent).toBe("waiting for you");
+
+    picker.clearStatus();
+    expect(open.querySelector(`[${NS}-status]`)).toBeNull();
+
+    // …and a later done is announced again, as a change.
+    picker.setStatus({ state: "done", fixed: 1, notFixed: 0 });
+    picker.clearStatus();
+    picker.setStatus({ state: "done", fixed: 1, notFixed: 0 });
+    expect([...document.querySelectorAll(`[${NS}-toast]`)].filter((t) => t.textContent === "✓ done, 1 fixed")).toHaveLength(2);
+  });
+
   it("announces done and off even with the panel closed", () => {
     const picker = make({ transport: fakeTransport() });
     picker.setStatus({ state: "done", fixed: 2, notFixed: 0 });
@@ -799,7 +815,7 @@ describe("createPicker", () => {
     await typeAndSave("make this bigger");
 
     expect(onSaved).not.toHaveBeenCalled();
-    expect(lastToast()).toContain("queued");
+    expect(lastToast()).toBe("fix-ui unreachable — queued (1)");
     expect(query(`[${NS}-badge]`)!.textContent).toBe("1"); // the note is still the user's
   });
 
@@ -858,7 +874,7 @@ describe("createPicker", () => {
     expect(rows[0]!.textContent).toContain("queued before the reload");
     // …and they do not pass themselves off as notes the bridge already has.
     expect(rows[0]!.hasAttribute(`${NS}-queued`)).toBe(true);
-    expect(rows[0]!.textContent).toContain("Queued");
+    expect(rows[0]!.textContent).toContain("Queued — waiting for fix-ui");
     expect(picker.active).toBe(false); // restoring notes arms nothing
   });
 

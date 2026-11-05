@@ -149,7 +149,7 @@ describe("createTransport", () => {
     await expect(transport.create(makeEntry())).resolves.toEqual({
       ok: false,
       queued: true,
-      error: "bridge answered 503",
+      error: "fix-ui answered 503",
     });
   });
 
@@ -197,7 +197,6 @@ describe("createTransport", () => {
   it("retries the queue with exponential backoff 1s, 2s, 4s … capped at 30s", async () => {
     const fetchImpl = failingFetch();
     const storage = createFakeStorage();
-    // No clipboard configured — there is no last resort, so the entry stays queued.
     const transport = make({ endpoint: ENDPOINT, fetchImpl, storage });
 
     await transport.create(makeEntry());
@@ -215,64 +214,19 @@ describe("createTransport", () => {
     expect(JSON.parse(storage.getItem(QUEUE_KEY)!)).toHaveLength(1);
   });
 
-  it("falls back to clipboard after 5 failed flush attempts for an entry", async () => {
+  it("never gives up on an undelivered entry — no last resort takes it out of the queue", async () => {
     const fetchImpl = failingFetch();
-    const clipboard = vi.fn<(text: string) => Promise<void>>(async () => {});
     const onQueueChange = vi.fn();
     const storage = createFakeStorage();
-    const entry = makeEntry();
-    const transport = make({ endpoint: ENDPOINT, fetchImpl, storage, clipboard, onQueueChange });
-
-    await transport.create(entry);
-    expect(onQueueChange).toHaveBeenLastCalledWith(1);
-
-    for (let i = 0; i < 4; i += 1) await transport.flush();
-    expect(clipboard).not.toHaveBeenCalled();
-    expect(JSON.parse(storage.getItem(QUEUE_KEY)!)).toHaveLength(1);
-
-    await transport.flush();
-
-    expect(clipboard).toHaveBeenCalledTimes(1);
-    expect(clipboard).toHaveBeenCalledWith(JSON.stringify(entry));
-    expect(storage.getItem(QUEUE_KEY)).toBeNull();
-    expect(onQueueChange).toHaveBeenLastCalledWith(0);
-
-    await transport.flush();
-    expect(fetchImpl).toHaveBeenCalledTimes(6); // nothing left to send
-  });
-
-  it("copies every entry expiring in the same round as one JSONL clipboard payload", async () => {
-    const a = makeEntry({ id: "a" });
-    const b = makeEntry({ id: "b" });
-    const storage = createFakeStorage({ [QUEUE_KEY]: JSON.stringify([a, b]) });
-    const fetchImpl = failingFetch();
-    const clipboard = vi.fn<(text: string) => Promise<void>>(async () => {});
-    const onQueueChange = vi.fn();
-    const transport = make({ endpoint: ENDPOINT, fetchImpl, storage, clipboard, onQueueChange });
-
-    // Both entries start at zero attempts, so they cross the limit in the same round.
-    for (let i = 0; i < 5; i += 1) await transport.flush();
-
-    expect(clipboard).toHaveBeenCalledTimes(1);
-    const payload = clipboard.mock.calls[0]![0];
-    expect(payload.split("\n").map((line) => JSON.parse(line))).toEqual([a, b]);
-    expect(storage.getItem(QUEUE_KEY)).toBeNull();
-    expect(onQueueChange).toHaveBeenLastCalledWith(0);
-  });
-
-  it("keeps entries queued when the clipboard write is refused", async () => {
-    const fetchImpl = failingFetch();
-    const clipboard = vi.fn<(text: string) => Promise<void>>(async () => {
-      throw new Error("clipboard needs user activation");
-    });
-    const storage = createFakeStorage();
-    const transport = make({ endpoint: ENDPOINT, fetchImpl, storage, clipboard });
+    const transport = make({ endpoint: ENDPOINT, fetchImpl, storage, onQueueChange });
 
     await transport.create(makeEntry());
-    for (let i = 0; i < 5; i += 1) await transport.flush();
+    for (let i = 0; i < 10; i += 1) await transport.flush();
 
-    expect(clipboard).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(11);
     expect(JSON.parse(storage.getItem(QUEUE_KEY)!)).toHaveLength(1);
+    expect(transport.pending()).toHaveLength(1);
+    expect(onQueueChange).toHaveBeenLastCalledWith(1);
   });
 
   it("rejects a malformed entry without posting or queuing it", async () => {

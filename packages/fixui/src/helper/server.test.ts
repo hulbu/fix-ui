@@ -224,6 +224,21 @@ describe("helper server", () => {
     expect(await nextUnacked(root)).toBeUndefined();
   });
 
+  it("DELETE /notes removes an unsent or sent note by id, and 404s anything else", async () => {
+    const port = await start();
+    await call(port, "POST", "/notes", { entries: [entry("u1"), entry("s1"), entry("w1")] });
+    await call(port, "POST", "/send", { ids: ["s1", "w1"] });
+    await claim(root, ["w1"], "b1");
+
+    expect(await call(port, "DELETE", "/notes", { id: "u1" })).toEqual({ status: 200, json: { ok: true } });
+    expect(await call(port, "DELETE", "/notes", { id: "s1" })).toEqual({ status: 200, json: { ok: true } });
+    expect((await call(port, "DELETE", "/notes", { id: "w1" })).status).toBe(404);
+    expect((await call(port, "DELETE", "/notes", { id: "ghost" })).status).toBe(404);
+    expect((await call(port, "DELETE", "/notes", { nope: 1 })).status).toBe(400);
+    expect((await call(port, "DELETE", "/notes", { id: "w1" }, null)).status).toBe(401);
+    expect((await listNotes(root)).map((n) => n.id)).toEqual(["w1"]);
+  });
+
   it("rejects an invalid note", async () => {
     const port = await start();
     expect((await call(port, "POST", "/notes", { entries: [{ id: "x" }] })).status).toBe(400);

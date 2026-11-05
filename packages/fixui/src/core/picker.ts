@@ -209,14 +209,17 @@ export interface Picker {
   setMode(mode: PickerMode): void;
   /** Repaints the status line; `done` and `off` are also toasted, since the panel may be closed. */
   setStatus(status: PickerStatus): void;
+  /** Takes the status line away — the helper said the mode and nothing else. */
+  clearStatus(): void;
   /**
    * Send was pressed by a person, with the ids of the notes not sent yet. A
    * listener may answer a promise: `false` (or a rejection) keeps the notes
    * sendable and says the send failed; anything else clears them.
    */
   onSend(cb: (ids: string[]) => void | Promise<boolean>): () => void;
-  /** Stop (live) or Turn off (collect) was pressed by a person. */
-  onTurnOff(cb: () => void): () => void;
+  /** Stop (live) or Turn off (collect) was pressed by a person. Answering
+   *  `false` (or rejecting) says the helper could not be reached. */
+  onTurnOff(cb: () => void | Promise<boolean>): () => void;
   /**
    * Re-read the inbox and repaint: the badge, and the panel if one is open.
    *
@@ -322,7 +325,7 @@ export function createPicker(opts: PickerOptions): Picker {
   let listedUnsent = new Set<string>();
   let sending = false;
   const sendListeners = new Set<(ids: string[]) => void | Promise<boolean>>();
-  const turnOffListeners = new Set<() => void>();
+  const turnOffListeners = new Set<() => void | Promise<boolean>>();
   const toasts = new Set<HTMLElement>();
   const toastTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -700,14 +703,6 @@ ${CURSOR_CSS}  `;
     renderPanel();
   }
 
-  /**
-   * Put the transport's undelivered notes back before anything else happens.
-   *
-   * Synchronous and first, so the badge is right on the paint after a reload
-   * rather than after a round trip to a bridge that — by the very fact these
-   * entries are still queued — is probably not answering. `hydrate()` then
-   * merges the inbox on top and drops whatever the bridge has since confirmed.
-   */
   /** The helper's note status, which rides on each listed entry. */
   function statusOf(entry: FeedbackEntry): unknown {
     return (entry as FeedbackEntry & { status?: unknown }).status;
@@ -719,6 +714,14 @@ ${CURSOR_CSS}  `;
     return [...new Set([...savedHere, ...listedUnsent])].filter((id) => !unconfirmed.has(id));
   }
 
+  /**
+   * Put the transport's undelivered notes back before anything else happens.
+   *
+   * Synchronous and first, so the badge is right on the paint after a reload
+   * rather than after a round trip to a helper that — by the very fact these
+   * entries are still queued — is probably not answering. `hydrate()` then
+   * merges the inbox on top and drops whatever the helper has since confirmed.
+   */
   function seedUnconfirmed(): void {
     let queued: FeedbackEntry[];
     try {
@@ -1163,7 +1166,7 @@ ${CURSOR_CSS}  `;
         // cannot tell the dashed border from the solid one.
         const mark = document.createElement("em");
         mark.setAttribute(`${NS}-waiting`, "");
-        mark.textContent = "Queued — waiting for the bridge";
+        mark.textContent = "Queued — waiting for fix-ui";
         text.append(mark);
       }
       // Copy first, delete second: copy is the harmless one, and the
@@ -1213,7 +1216,7 @@ ${CURSOR_CSS}  `;
     actions.setAttribute(`${NS}-actions`, "");
     const send = humanButton("send", "Send", () => void sendNotes());
     send.disabled = sending || sendable.length === 0;
-    const stop = humanButton("stop", mode === "live" ? "Stop" : "Turn off", () => turnOff());
+    const stop = humanButton("stop", mode === "live" ? "Stop" : "Turn off", () => void turnOff());
     actions.append(send, stop);
     panel.append(actions);
   }
@@ -1496,7 +1499,7 @@ ${CURSOR_CSS}  `;
       toast(result.error);
     } else {
       // Durably queued by the transport; it retries with backoff.
-      toast(`Bridge unreachable — queued (${entries.length})`);
+      toast(`fix-ui unreachable — queued (${entries.length})`);
     }
   }
 
@@ -1561,9 +1564,16 @@ ${CURSOR_CSS}  `;
     renderPanel();
   }
 
-  function turnOff(): void {
+  async function turnOff(): Promise<void> {
     disable();
-    for (const listener of [...turnOffListeners]) listener();
+    let ok: boolean;
+    try {
+      const answers = await Promise.all([...turnOffListeners].map((listener) => listener()));
+      ok = answers.every((answer) => answer !== false);
+    } catch {
+      ok = false;
+    }
+    if (!ok) toast("Could not stop — is fix-ui running?");
   }
 
   function setMode(next: PickerMode): void {
@@ -1579,6 +1589,12 @@ ${CURSOR_CSS}  `;
     // The panel may well be closed; the two outcomes a person must not miss
     // are said out loud as well.
     if (changed && (next.state === "done" || next.state === "off")) toast(statusText(next));
+  }
+
+  function clearStatus(): void {
+    if (!status) return;
+    status = null;
+    renderPanel();
   }
 
   function subscribe<T>(set: Set<T>, listener: T): () => void {
@@ -1672,6 +1688,7 @@ ${CURSOR_CSS}  `;
     },
     setMode,
     setStatus,
+    clearStatus,
     onSend: (cb) => subscribe(sendListeners, cb),
     onTurnOff: (cb) => subscribe(turnOffListeners, cb),
     refresh() {

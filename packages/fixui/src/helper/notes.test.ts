@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FeedbackEntry } from "../core/entry.js";
-import { InvalidNoteError, addNotes, withLock, claim, listNotes, markSent, releaseBatch, settle } from "./notes.js";
+import { InvalidNoteError, addNotes, deleteNote, withLock, claim, listNotes, markSent, releaseBatch, settle } from "./notes.js";
 import { ensureGitignore, findAppRoot, stateDir } from "./paths.js";
 
 const entry = (id: string, over: Partial<FeedbackEntry> = {}): FeedbackEntry => ({
@@ -35,6 +35,22 @@ describe("notes store", () => {
     ]);
     expect((await listNotes(root, ["sent"])).map((n) => n.id)).toEqual(["n3"]);
     expect(all[0]!.updatedAt).toEqual(expect.any(String));
+  });
+
+  it("deleteNote removes an unsent or sent note, and nothing an agent has touched", async () => {
+    await addNotes(root, [entry("u"), entry("w"), entry("f"), entry("x")], "unsent");
+    await addNotes(root, [entry("s")], "sent");
+    await claim(root, ["w", "f", "x"], "b1");
+    await settle(root, "b1", ["f"]); // f fixed, w and x not-fixed
+    await claim(root, ["w"], "b2"); // w working again
+
+    expect(await deleteNote(root, "u")).toBe(true);
+    expect(await deleteNote(root, "s")).toBe(true);
+    expect(await deleteNote(root, "w")).toBe(false); // working
+    expect(await deleteNote(root, "f")).toBe(false); // fixed
+    expect(await deleteNote(root, "x")).toBe(false); // not-fixed
+    expect(await deleteNote(root, "nope")).toBe(false);
+    expect((await listNotes(root)).map((n) => n.id)).toEqual(["w", "f", "x"]);
   });
 
   it("lists nothing when no file exists", async () => {

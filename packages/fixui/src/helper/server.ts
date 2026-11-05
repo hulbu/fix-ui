@@ -24,7 +24,7 @@ import {
 } from "./http.js";
 import { NoTargetError, remove } from "./inject.js";
 import { ack, appendEvent, markDelivered, nextUnacked, type AckResult } from "./journal.js";
-import { addNotes, claim, InvalidNoteError, listNotes, markSent, settle, type Note } from "./notes.js";
+import { addNotes, claim, deleteNote, InvalidNoteError, listNotes, markSent, settle, type Note } from "./notes.js";
 import { stateDir } from "./paths.js";
 
 export type HelperMode = "live" | "collect";
@@ -172,6 +172,15 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
       if (!(cause instanceof InvalidNoteError)) throw cause;
       sendJson(res, 400, { ok: false, error: cause.message });
     }
+  });
+
+  routes.add("DELETE", "/notes", async ({ req, res }) => {
+    const body = await readJsonRecord(req);
+    if (typeof body?.id !== "string") return sendJson(res, 400, { ok: false, error: "expected { id }" });
+    if (!(await deleteNote(appRoot, body.id))) {
+      return sendJson(res, 404, { ok: false, error: "no unsent or sent note with that id" });
+    }
+    sendJson(res, 200, { ok: true });
   });
 
   routes.add("POST", "/send", async ({ req, res }) => {

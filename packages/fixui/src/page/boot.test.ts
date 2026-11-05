@@ -12,12 +12,15 @@ class FakeEventSource implements EventSourceLike {
   static instances: FakeEventSource[] = [];
   onmessage: ((event: { data: string }) => void) | null = null;
   onerror: (() => void) | null = null;
+  /** 0 connecting, 1 open, 2 closed — what a browser reports after an error it will not retry. */
+  readyState = 0;
   closed = false;
   constructor(readonly url: string) {
     FakeEventSource.instances.push(this);
   }
   close(): void {
     this.closed = true;
+    this.readyState = 2;
   }
   emit(payload: unknown): void {
     this.onmessage?.({ data: JSON.stringify(payload) });
@@ -32,10 +35,11 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 /** The helper, as far as the page can tell: answers each route the way server.ts does. */
-function fakeHelper(listed: unknown[] = []) {
+function fakeHelper(listed: unknown[] = [], down: string[] = []) {
   return vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(String(input));
     const method = init?.method ?? "GET";
+    if (down.includes(url.pathname)) throw new TypeError("Failed to fetch");
     if (method === "GET" && url.pathname === "/notes") return jsonResponse({ notes: listed });
     if (method === "POST" && url.pathname === "/notes") return jsonResponse({ ok: true, added: 1 });
     if (method === "POST" && url.pathname === "/send") return jsonResponse({ ok: true, mode: "collect" });
@@ -99,8 +103,8 @@ function callsTo(fetchImpl: ReturnType<typeof fakeHelper>, method: string, path:
 }
 
 const booted: Booted[] = [];
-function start(listed: unknown[] = [], el: HTMLScriptElement | null = script()) {
-  const fetchImpl = fakeHelper(listed);
+function start(listed: unknown[] = [], el: HTMLScriptElement | null = script(), down: string[] = []) {
+  const fetchImpl = fakeHelper(listed, down);
   const handle = boot(el, { fetch: fetchImpl, EventSource: FakeEventSource });
   if (handle) booted.push(handle);
   return { fetchImpl, handle, events: FakeEventSource.instances.at(-1)! };
@@ -234,6 +238,40 @@ describe("boot", () => {
     events.fail(); // the third in a row
     expect(line()).toBe("fix-ui is off — run /fix open");
     expect(events.closed).toBe(true);
+  });
+
+  it("a message without a state clears a stale status line", async () => {
+    const { events } = start();
+    const open = await openPanel();
+
+    events.emit({ mode: "live", state: "waiting" });
+    expect(open.querySelector(`[${NS}-status]`)!.textContent).toBe("waiting for you");
+
+    // POST /mode collect broadcasts the mode alone: nobody is waiting any more.
+    events.emit({ mode: "collect" });
+    expect(open.querySelector(`[${NS}-status]`)).toBeNull();
+  });
+
+  it("goes off at once when the browser closes the stream itself (401, 403, not SSE)", async () => {
+    const { events } = start();
+    const open = await openPanel();
+
+    events.readyState = 2; // CLOSED: the browser will not reconnect
+    events.fail();
+
+    expect(open.querySelector(`[${NS}-status]`)!.textContent).toBe("fix-ui is off — run /fix open");
+    expect(events.closed).toBe(true);
+  });
+
+  it("says so when Stop cannot reach the helper", async () => {
+    const { events } = start([], script(), ["/stop"]);
+    events.emit({ mode: "live", state: "waiting" });
+    const open = await openPanel();
+
+    humanClick(open.querySelector(`[${NS}-stop]`)!);
+    await settle();
+
+    expect(lastToast()).toBe("Could not stop — is fix-ui running?");
   });
 
   it("ignores malformed stream messages", async () => {

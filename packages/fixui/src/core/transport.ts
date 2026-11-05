@@ -6,16 +6,14 @@ import { validateEntry, type FeedbackEntry } from "./entry.js";
  * Everything it touches is injectable, because core does no ambient IO.
  *
  * Error handling (docs/design.md): a failed create is queued in memory and in
- * storage, retried with exponential backoff; after MAX_ATTEMPTS failed flushes
- * entries go to the clipboard as a last resort and leave the queue — everything
- * that expires in the same round travels as ONE payload, JSONL so it can be
- * pasted straight into a `.fix-ui.jsonl` inbox. With no clipboard configured
- * there is no last resort, so it keeps retrying instead of dropping anything.
+ * storage, and retried with exponential backoff until the helper takes it.
+ * Nothing leaves the queue undelivered: the helper dedupes by id, so retrying
+ * forever is safe, and there is no fallback that could drop a note or
+ * overwrite the user's clipboard.
  */
 const QUEUE_KEY = "fixui.queue.v1";
 const BASE_DELAY_MS = 1000;
 const MAX_DELAY_MS = 30_000;
-const MAX_ATTEMPTS = 5;
 
 export interface TransportOptions {
   /** Absolute or path, e.g. "http://127.0.0.1:3499/notes". */
@@ -26,7 +24,6 @@ export interface TransportOptions {
   project?: string;
   fetchImpl?: typeof fetch;
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
-  clipboard?: (text: string) => Promise<void>;
   onQueueChange?: (pending: number) => void;
 }
 
@@ -59,7 +56,6 @@ export interface Transport {
 
 interface QueuedEntry {
   entry: FeedbackEntry;
-  attempts: number;
 }
 
 function defaultStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | undefined {
@@ -123,7 +119,7 @@ export function createTransport(opts: TransportOptions): Transport {
     for (const item of parsed) {
       if (!validateEntry(item) || seen.has(item.id)) continue;
       seen.add(item.id);
-      restored.push({ entry: item, attempts: 0 });
+      restored.push({ entry: item });
     }
     return restored;
   }
@@ -174,15 +170,13 @@ export function createTransport(opts: TransportOptions): Transport {
       const error = (body as { error?: unknown } | null)?.error;
       return typeof error === "string" && error.trim() !== ""
         ? { ok: false, error }
-        : { ok: false, error: `bridge answered ${res.status}` };
+        : { ok: false, error: `fix-ui answered ${res.status}` };
     } catch {
       return { ok: false }; // unreachable: no answer to surface
     }
   }
 
   async function drainQueue(): Promise<void> {
-    const { clipboard } = opts;
-    const expired: QueuedEntry[] = [];
     let delivered = false;
 
     for (const item of [...queue]) {
@@ -190,20 +184,6 @@ export function createTransport(opts: TransportOptions): Transport {
       if ((await post(item.entry)).ok) {
         queue = queue.filter((queued) => queued !== item);
         delivered = true;
-        continue;
-      }
-      item.attempts += 1;
-      if (item.attempts >= MAX_ATTEMPTS && clipboard) expired.push(item);
-    }
-
-    // One payload for the whole round — writing per entry would have each copy
-    // overwrite the last, dropping everything but the final entry.
-    if (expired.length > 0 && clipboard) {
-      try {
-        await clipboard(expired.map((item) => JSON.stringify(item.entry)).join("\n"));
-        queue = queue.filter((queued) => !expired.includes(queued));
-      } catch {
-        // Clipboard refused (no user activation?) — keep the entries queued.
       }
     }
 
@@ -227,7 +207,7 @@ export function createTransport(opts: TransportOptions): Transport {
   }
 
   function enqueue(entry: FeedbackEntry): void {
-    if (!queue.some((item) => item.entry.id === entry.id)) queue.push({ entry, attempts: 0 });
+    if (!queue.some((item) => item.entry.id === entry.id)) queue.push({ entry });
     persist();
     notify();
   }
