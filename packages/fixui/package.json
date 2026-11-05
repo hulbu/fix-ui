@@ -34,7 +34,7 @@
   },
   "files": [
     "dist",
-    "skills/fix-ui",
+    "skills/fix",
     "README.md",
     "LICENSE"
   ],

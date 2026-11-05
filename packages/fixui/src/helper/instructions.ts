@@ -132,8 +132,18 @@ export function replyRejected(): string {
   return "Run fixui poll to get the event that is waiting for an answer.";
 }
 
-export function initUnavailable(): string {
-  return "Tell the human fixui init is not available yet.";
+export function afterInit(installed: string[], removed: string[], legacy: string[]): string {
+  const steps = [`Tell the human fix-ui is installed: ${installed.join(", ")}.`];
+  if (removed.length > 0) steps.push(`Mention that the old ${removed.join(", ")} was removed.`);
+  if (legacy.length > 0) {
+    steps.push(
+      `Older fix-ui wiring is still in the app and is no longer needed; list it for the human to remove (do not edit it unless they ask): ${legacy.join("; ")}.`,
+    );
+  }
+  steps.push(
+    "Tell them /fix live, /fix ui, /fix open and /fix close are ready, and that Claude Code may need a new session to pick up the skill.",
+  );
+  return steps.join(" ");
 }
 
 export function unexpectedError(): string {

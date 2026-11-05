@@ -25,7 +25,7 @@ pnpm --filter fixui build   # tsc (browser + node), global script, and the two b
 | `packages/fixui/src/helper` | Entry `cli.ts`, bundled to `dist/fixui.mjs` (ESM, shebang, node builtins only). |
 | `packages/fixui/src/page` | Entry `boot.ts`, bundled to `dist/page.js` (browser IIFE). |
 | `packages/fixui/build.mjs` | esbuild script that emits the two bundles above. |
-| `packages/fixui/skills/fix-ui` | What an agent reads to use the tool. |
+| `packages/fixui/skills/fix` | The `/fix` skill (and pi/Codex prompts) that `fixui init` installs. |
 | `extension` | Chrome adapter. Not in the workspace, tests or CI; do not delete. |
 | `e2e` | Playwright against a real Chromium. Private. |
 

@@ -8,7 +8,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { request } from "node:http";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { HOST } from "./http.js";
@@ -16,6 +16,7 @@ import { AnchorNotFoundError, inject, injectedFiles, NoTargetError, remove } fro
 import * as say from "./instructions.js";
 import { findEvent, delivered, isAcked } from "./journal.js";
 import { claim, listNotes, releaseBatch, settle } from "./notes.js";
+import { runInit } from "./init.js";
 import { ensureGitignore, findAppRoot, stateDir } from "./paths.js";
 import { startHelper, type HelperMode } from "./server.js";
 
@@ -31,6 +32,7 @@ const USAGE = [
   "  status                        helper, mode, injected files and note counts",
   "  resume                        recover batches left claimed by a crashed agent",
   "  stop [--keep-inject]          stop the helper and remove the picker",
+  "  init [--project <dir>]        install the /fix skill into a project (default: here)",
 ].join("\n");
 
 const START_TIMEOUT_MS = 5_000;
@@ -358,6 +360,7 @@ async function run(argv: string[]): Promise<Output | undefined> {
       "keep-inject": { type: "boolean" },
       app: { type: "string" },
       mode: { type: "string" },
+      project: { type: "string" },
     },
   });
   const [command, ...rest] = positionals;
@@ -365,6 +368,10 @@ async function run(argv: string[]): Promise<Output | undefined> {
     if (!values.app) throw new UsageError("serve needs --app <dir>");
     await serve(values.app, values.mode === "live" ? "live" : "collect");
     return undefined;
+  }
+  if (command === "init") {
+    const result = await runInit({ project: resolve(values.project ?? process.cwd()) });
+    return { ok: true, ...result, _instructions: say.afterInit(result.installed, result.removed, result.legacy) };
   }
   const appRoot = await findAppRoot(process.cwd(), values.target);
   switch (command) {
@@ -391,8 +398,6 @@ async function run(argv: string[]): Promise<Output | undefined> {
       return resume(appRoot);
     case "stop":
       return stop(appRoot, values["keep-inject"] === true);
-    case "init":
-      return { ok: false, error: "init is not available yet", _instructions: say.initUnavailable() };
     default:
       throw new UsageError(command ? `unknown command "${command}"` : "no command given");
   }
