@@ -2,7 +2,7 @@ import { appendFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ack, appendEvent, delivered, markDelivered, nextUnacked } from "./journal.js";
+import { ack, appendEvent, delivered, findEvent, isAcked, markDelivered, nextUnacked } from "./journal.js";
 import { stateDir } from "./paths.js";
 
 let root: string;
@@ -37,6 +37,15 @@ describe("journal", () => {
     await markDelivered(root, e.id);
     expect(await delivered(root, e.id)).toBe(true);
     expect((await nextUnacked(root))?.id).toBe(e.id);
+  });
+
+  it("finds an event by id and tells whether it was acked", async () => {
+    const e = await appendEvent(root, send);
+    expect(await findEvent(root, e.id)).toEqual(e);
+    expect(await findEvent(root, "nope")).toBeUndefined();
+    expect(await isAcked(root, e.id)).toBe(false);
+    await ack(root, e.id, "done");
+    expect(await isAcked(root, e.id)).toBe(true);
   });
 
   it("returns undefined when there is no journal", async () => {

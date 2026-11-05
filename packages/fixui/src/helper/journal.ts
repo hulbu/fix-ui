@@ -84,3 +84,18 @@ export async function ack(appRoot: string, id: string, result: AckResult): Promi
 export async function delivered(appRoot: string, id: string): Promise<boolean> {
   return (await readLines(appRoot)).some((l) => l.kind === "delivered" && l.id === id);
 }
+
+/** The event with this id, or undefined if the journal never recorded one. */
+export async function findEvent(appRoot: string, id: string): Promise<HelperEvent | undefined> {
+  for (const l of await readLines(appRoot)) {
+    if (l.kind === "event" && l.id === id) {
+      const { kind: _kind, ...event } = l;
+      return event;
+    }
+  }
+  return undefined;
+}
+
+export async function isAcked(appRoot: string, id: string): Promise<boolean> {
+  return (await readLines(appRoot)).some((l) => l.kind === "ack" && l.id === id);
+}
