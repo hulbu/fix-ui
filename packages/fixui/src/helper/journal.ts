@@ -1,7 +1,7 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { stateDir } from "./paths";
+import { stateDir } from "./paths.js";
 
 export type EventType = "send" | "stop";
 export type AckResult = "done" | "partial" | "error" | "skipped";
