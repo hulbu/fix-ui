@@ -100,6 +100,30 @@ describe("notes store", () => {
     expect(await listNotes(root)).toEqual([]);
   });
 
+  it("add is idempotent by id", async () => {
+    await addNotes(root, [entry("n1")], "sent");
+    await claim(root, "all-open", "b");
+    const added = await addNotes(root, [entry("n1"), entry("n2"), entry("n2")], "unsent");
+    expect(added.map((n) => n.id)).toEqual(["n2"]);
+    expect((await listNotes(root)).map((n) => [n.id, n.status])).toEqual([
+      ["n1", "working"],
+      ["n2", "unsent"],
+    ]);
+  });
+
+  it("concurrent waiters on a stale lock stay mutually exclusive", async () => {
+    const { mkdir, utimes } = await import("node:fs/promises");
+    const lock = join(stateDir(root), "notes.lock.d");
+    await mkdir(lock, { recursive: true });
+    const old = new Date(Date.now() - 60_000);
+    await utimes(lock, old, old);
+    const N = 20;
+    await Promise.all(Array.from({ length: N }, (_, i) => addNotes(root, [entry(`c${i}`)], "unsent")));
+    expect((await listNotes(root)).map((n) => n.id).sort()).toEqual(
+      Array.from({ length: N }, (_, i) => `c${i}`).sort(),
+    );
+  });
+
   it("recovers from a stale lock", async () => {
     const { mkdir, utimes } = await import("node:fs/promises");
     const lock = join(stateDir(root), "notes.lock.d");
