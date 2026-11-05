@@ -26,25 +26,7 @@
   },
   "license": "MIT",
   "type": "module",
-  "types": "./dist/embed/index.d.ts",
   "exports": {
-    ".": {
-      "types": "./dist/embed/index.d.ts",
-      "default": "./dist/embed/index.js"
-    },
-    "./react": {
-      "types": "./dist/embed/react.d.ts",
-      "default": "./dist/embed/react.js"
-    },
-    "./next": {
-      "types": "./dist/embed/next.d.ts",
-      "default": "./dist/embed/next.js"
-    },
-    "./vite": {
-      "types": "./dist/embed/vite.d.ts",
-      "default": "./dist/embed/vite.js"
-    },
-    "./dist/fixui.global.js": "./dist/fixui.global.js",
     "./package.json": "./package.json"
   },
   "bin": {
@@ -60,10 +42,9 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "build": "pnpm run build:browser && pnpm run build:node && pnpm run build:global && pnpm run build:bundle",
+    "build": "pnpm run build:browser && pnpm run build:node && pnpm run build:bundle",
     "build:browser": "tsc -p tsconfig.browser.json",
     "build:node": "tsc -p tsconfig.node.json",
-    "build:global": "esbuild src/embed/global.ts --bundle --format=iife --platform=browser --target=chrome116,firefox115,safari16 --legal-comments=none --outfile=dist/fixui.global.js",
     "build:bundle": "node build.mjs",
     "prepack": "pnpm run build",
     "typecheck": "tsc -p tsconfig.browser.typecheck.json && tsc -p tsconfig.node.typecheck.json",

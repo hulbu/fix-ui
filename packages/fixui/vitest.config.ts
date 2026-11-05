@@ -3,7 +3,7 @@ import { defineConfig } from "vitest/config";
 /**
  * One package, two worlds — so two vitest projects rather than one.
  *
- * `src/core` and `src/embed` are browser code and run in jsdom. `src/bridge` is
+ * `src/core` and `src/page` are browser code and run in jsdom. `src/bridge` is
  * a daemon: it runs in node, and two of its suites spawn the *built*
  * `dist/bridge/cli.js`, so the build runs once in a global setup rather than in
  * each suite's `beforeAll`.
@@ -23,7 +23,7 @@ export default defineConfig({
         esbuild: { jsx: "automatic" },
         test: {
           name: "browser",
-          include: ["src/core/**/*.test.ts", "src/embed/**/*.test.ts", "src/embed/**/*.test.tsx", "src/page/**/*.test.ts"],
+          include: ["src/core/**/*.test.ts", "src/page/**/*.test.ts"],
           environment: "jsdom",
         },
       },

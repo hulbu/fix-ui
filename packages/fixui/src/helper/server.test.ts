@@ -273,14 +273,14 @@ describe("helper server", () => {
     const sse = await subscribe(port);
     try {
       await waitFor(async () => sse.messages.length > 0);
-      expect(sse.messages[0]).toEqual({ state: "waiting" });
+      expect(sse.messages[0]).toEqual({ mode: "live", state: "waiting" });
       await call(port, "POST", "/notes", { entries: [entry("n1")] });
       await call(port, "POST", "/send", { ids: ["n1"] });
       const batch = (await call(port, "GET", "/poll?timeout=1000")).json;
       await waitFor(async () => sse.messages.some((m) => m.state === "working"));
       await call(port, "POST", `/reply/${batch.id}`, { result: "done" });
       await waitFor(async () => sse.messages.some((m) => m.state === "done"));
-      expect(sse.messages.at(-1)).toEqual({ state: "done", fixed: 1, notFixed: 0 });
+      expect(sse.messages.at(-1)).toEqual({ mode: "live", state: "done", fixed: 1, notFixed: 0 });
     } finally {
       sse.close();
     }
@@ -318,6 +318,30 @@ describe("helper server", () => {
     expect((await call(port, "POST", "/mode", { mode: "live" })).json).toEqual({ ok: true, mode: "live" });
     expect(JSON.parse(await readFile(serverJson(), "utf8")).mode).toBe("live");
     expect((await call(port, "POST", "/mode", { mode: "bogus" })).status).toBe(400);
+  });
+
+  it("every SSE message carries the mode, and connecting always sends one", async () => {
+    const port = await start();
+    const sse = await subscribe(port);
+    try {
+      await waitFor(async () => sse.messages.length > 0);
+      // Collect mode with nothing working: the mode alone, no state.
+      expect(sse.messages[0]).toEqual({ mode: "collect" });
+
+      await call(port, "POST", "/mode", { mode: "live" });
+      await waitFor(async () => sse.messages.length > 1);
+      expect(sse.messages[1]).toEqual({ mode: "live", state: "waiting" });
+
+      await call(port, "POST", "/mode", { mode: "collect" });
+      await waitFor(async () => sse.messages.length > 2);
+      expect(sse.messages[2]).toEqual({ mode: "collect" });
+
+      await call(port, "POST", "/stop");
+      await waitFor(async () => sse.messages.length > 3);
+      expect(sse.messages[3]).toEqual({ mode: "collect", state: "off" });
+    } finally {
+      sse.close();
+    }
   });
 
   it("live idle shutdown", async () => {

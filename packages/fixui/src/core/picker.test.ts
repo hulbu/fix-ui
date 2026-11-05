@@ -1,13 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ConsoleError, FeedbackEntry } from "./entry.js";
-import {
-  createPicker,
-  SESSION_INSTRUCTION,
-  type Picker,
-  type PickerOptions,
-  type ReviewVerdict,
-} from "./picker.js";
+import { createPicker, type Picker, type PickerOptions } from "./picker.js";
 import type { Transport } from "./transport.js";
 
 const NS = "data-uifb";
@@ -220,7 +214,7 @@ async function openPanel(): Promise<HTMLElement> {
   return query(`[${NS}-panel]`)!;
 }
 
-/** The open panel — where a session or a review lives now. */
+/** The open panel — where Send, Stop and the status line live. */
 function panel(): HTMLElement | null {
   return query(`[${NS}-panel]`);
 }
@@ -483,70 +477,6 @@ describe("createPicker", () => {
     expect(document.querySelectorAll(UI).length).toBe(0);
   });
 
-  it("startReview opens the panel with the prompt; Approve triggers onVerdict with entryIds of entries saved during the review", async () => {
-    document.body.innerHTML = `<button id="cta">Continue</button>`;
-    const transport = fakeTransport();
-    const picker = make({ transport });
-    const verdicts: ReviewVerdict[] = [];
-    picker.onVerdict((v) => verdicts.push(v));
-
-    expect(panel()).toBeNull();
-    picker.startReview({ reviewId: "rev-1", prompt: "Review the new pricing table" });
-
-    // The panel opens itself: the human is not asked to find it.
-    const open = panel()!;
-    expect(open).not.toBeNull();
-    expect(open.querySelector(`[${NS}-agent]`)!.textContent).toContain(
-      "Review the new pricing table",
-    );
-    expect(picker.active).toBe(true); // the agent's flow arms the picker itself
-
-    clickSequence(query("#cta")!);
-    await typeAndSave("tighten the spacing");
-
-    humanClick(panel()!.querySelector<HTMLButtonElement>(`[${NS}-approve]`)!);
-
-    expect(verdicts).toEqual([
-      { reviewId: "rev-1", verdict: "approved", entryIds: [transport.created[0]!.id] },
-    ]);
-    // The request is answered and gone; the notes it produced are not.
-    expect(query(`[${NS}-agent]`)).toBeNull();
-    expect(query(`[${NS}-actions]`)).toBeNull();
-    expect(picker.active).toBe(false);
-  });
-
-  /**
-   * Mechanic 2 re-homes the picker's UI into the page's own modal dialog while
-   * one is open, which puts the panel in the page's light DOM — findable, and
-   * `.click()`-able, by page script. `isTrusted` is the browser's own word for
-   * "a person did this", and it is the one bit script cannot forge, so a
-   * synthesized Approve must resolve nothing: the human-in-the-loop guarantee
-   * is the whole point of the review channel.
-   */
-  it("ignores verdict clicks the page synthesized", async () => {
-    document.body.innerHTML = `<button id="cta">Continue</button>`;
-    const picker = make({ transport: fakeTransport() });
-    const verdicts: ReviewVerdict[] = [];
-    picker.onVerdict((v) => verdicts.push(v));
-
-    picker.startReview({ reviewId: "rev-1", prompt: "Review the new pricing table" });
-    const open = panel()!;
-
-    // Exactly what a hostile page can do: find the button, click it.
-    open.querySelector<HTMLButtonElement>(`[${NS}-approve]`)!.click();
-    open.querySelector<HTMLButtonElement>(`[${NS}-changes]`)!.click();
-    open
-      .querySelector<HTMLButtonElement>(`[${NS}-approve]`)!
-      .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-
-    expect(verdicts).toEqual([]);
-    expect(query(`[${NS}-agent]`)).not.toBeNull(); // still waiting for the human
-
-    // And the human's own click still works.
-    humanClick(open.querySelector<HTMLButtonElement>(`[${NS}-approve]`)!);
-    expect(verdicts).toEqual([{ reviewId: "rev-1", verdict: "approved", entryIds: [] }]);
-  });
-
   it("ignores a note the page tried to save for the user", async () => {
     document.body.innerHTML = `<button id="cta">Continue</button>`;
     const transport = fakeTransport();
@@ -565,66 +495,6 @@ describe("createPicker", () => {
 
     expect(transport.create).not.toHaveBeenCalled();
     expect(query(`[${NS}-pop]`)).not.toBeNull(); // the popover is still open
-  });
-
-  /**
-   * The bridge replays `review-requested` to every new subscriber, so a dropped
-   * stream re-announces the review the page is already in. Rebuilding the state
-   * would drop the ids of the notes taken so far, and `changes` with zero
-   * entries is the one verdict pair the agent cannot act on.
-   */
-  it("a replayed review-requested resumes the same review instead of forgetting its notes", async () => {
-    document.body.innerHTML = `<button id="cta">Continue</button>`;
-    const transport = fakeTransport();
-    const picker = make({ transport });
-    const verdicts: ReviewVerdict[] = [];
-    picker.onVerdict((v) => verdicts.push(v));
-
-    picker.startReview({ reviewId: "rev-1", prompt: "Review the pricing table" });
-    clickSequence(query("#cta")!);
-    await typeAndSave("tighten the spacing");
-
-    // The stream came back and the bridge replayed the pending review.
-    picker.startReview({ reviewId: "rev-1", prompt: "Review the pricing table" });
-    expect(query(`[${NS}-agent]`)!.textContent).toContain("Review the pricing table");
-
-    humanClick(panel()!.querySelector<HTMLButtonElement>(`[${NS}-changes]`)!);
-    expect(verdicts).toEqual([
-      { reviewId: "rev-1", verdict: "changes", entryIds: [transport.created[0]!.id] },
-    ]);
-  });
-
-  it("a different review replaces the old one, ids and all", async () => {
-    document.body.innerHTML = `<button id="cta">Continue</button>`;
-    const transport = fakeTransport();
-    const picker = make({ transport });
-    const verdicts: ReviewVerdict[] = [];
-    picker.onVerdict((v) => verdicts.push(v));
-
-    picker.startReview({ reviewId: "rev-1", prompt: "First" });
-    clickSequence(query("#cta")!);
-    await typeAndSave("a note for the first review");
-
-    picker.startReview({ reviewId: "rev-2", prompt: "Second" });
-    humanClick(panel()!.querySelector<HTMLButtonElement>(`[${NS}-approve]`)!);
-
-    expect(verdicts).toEqual([{ reviewId: "rev-2", verdict: "approved", entryIds: [] }]);
-  });
-
-  it("endReview() takes the request out of the panel without a verdict", () => {
-    const picker = make({ transport: fakeTransport() });
-    const onVerdict = vi.fn();
-    picker.onVerdict(onVerdict);
-
-    picker.startReview({ reviewId: "rev-2", prompt: "Check the header" });
-    expect(query(`[${NS}-agent]`)).not.toBeNull();
-
-    picker.endReview();
-
-    expect(query(`[${NS}-agent]`)).toBeNull();
-    expect(query(`[${NS}-actions]`)).toBeNull();
-    expect(picker.active).toBe(false);
-    expect(onVerdict).not.toHaveBeenCalled();
   });
 
   // ── refresh(): the inbox moved and nobody clicked anything ────────────────
@@ -695,176 +565,195 @@ describe("createPicker", () => {
     expect(query(`[${NS}-badge]`)!.textContent).toBe("1");
   });
 
-  // ── Session mode (human-in-the-loop, batched) ─────────────────────────────
+  // ── Send / Stop / status: the panel's half of the helper protocol ─────────
 
-  it("a session opens the panel, arms the picker and offers Submit — not Approve/Request changes", async () => {
+  it("Send hands the ids of notes saved since the last send to onSend, and clears them on success", async () => {
     document.body.innerHTML = `<button id="cta">Continue</button>`;
     const transport = fakeTransport();
     const picker = make({ transport });
-    const verdicts: ReviewVerdict[] = [];
-    picker.onVerdict((v) => verdicts.push(v));
+    const sent: string[][] = [];
+    picker.onSend(async (ids) => {
+      sent.push(ids);
+      return true;
+    });
 
-    picker.startReview({ reviewId: "ses-1", prompt: "Fix-UI session", mode: "session" });
-
-    const open = panel()!;
-    expect(open).not.toBeNull();
-    // The panel says how to drive it, and nothing the agent typed.
-    expect(open.querySelector(`[${NS}-instruction]`)!.textContent).toBe(SESSION_INSTRUCTION);
-    expect(open.querySelector(`[${NS}-agent]`)).toBeNull();
-    expect(open.textContent).not.toContain("Fix-UI session");
-    expect(picker.active).toBe(true);
-    // One button, and it is the one the user is looking for.
-    const actions = open.querySelector(`[${NS}-actions]`)!;
-    expect(actions.querySelectorAll("button").length).toBe(1);
-    expect(actions.querySelector(`[${NS}-submit]`)!.textContent).toBe("Submit");
-    expect(actions.querySelector(`[${NS}-approve]`)).toBeNull();
-    expect(actions.querySelector(`[${NS}-changes]`)).toBeNull();
-
+    picker.enable();
     clickSequence(query("#cta")!);
     await typeAndSave("the CTA is the wrong orange");
     clickSequence(query("#cta")!);
     await typeAndSave("and it is too small");
+    picker.disable();
+    // The helper has them now; its listing does not say "unsent" (an older
+    // listing, or one that raced the saves) — the picker still knows.
+    transport.listed.push(...transport.created);
 
-    // Still the same panel, and the notes are listed ABOVE the button that
-    // hands them over — which is the whole reason the two are one surface now.
-    expect(panel()).toBe(open);
+    const open = await openPanel();
+    const send = open.querySelector<HTMLButtonElement>(`[${NS}-send]`)!;
+    expect(send.textContent).toBe("Send");
+    expect(send.disabled).toBe(false);
+    // The notes are listed ABOVE the button that hands them over.
     const rows = [...open.querySelectorAll(`[${NS}-row]`)];
-    expect(rows.length).toBe(2);
-    const submit = open.querySelector<HTMLButtonElement>(`[${NS}-submit]`)!;
-    expect(
-      rows[1]!.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(rows[rows.length - 1]!.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    humanClick(submit);
+    humanClick(send);
+    await settle();
 
-    expect(verdicts).toEqual([
-      {
-        reviewId: "ses-1",
-        verdict: "submitted",
-        entryIds: transport.created.map((entry) => entry.id),
-      },
-    ]);
-    expect(query(`[${NS}-actions]`)).toBeNull();
-    expect(picker.active).toBe(false);
+    expect(sent).toEqual([transport.created.map((entry) => entry.id)]);
+    expect(panel()!.querySelector<HTMLButtonElement>(`[${NS}-send]`)!.disabled).toBe(true);
   });
 
-  /**
-   * ★ The page is the tool; the terminal is the conversation.
-   *
-   * The reported case, verbatim: the agent passed its account of the last batch
-   * as the session prompt, and a 290px floating control turned into a message
-   * surface restating prose the human had already read in the terminal. A
-   * session's panel is an instruction and nothing else.
-   */
-  it("a session never renders the agent's prose, whatever it passed", () => {
-    const prose =
-      "Changed the Get started button to yellow (and switched its text to dark for contrast, " +
-      "since white on yellow was hard to read). Still standing by for more notes.";
-    const picker = make({ transport: fakeTransport() });
-    picker.startReview({ reviewId: "ses-p", prompt: prose, mode: "session" });
-
-    const open = panel()!;
-    expect(open.textContent).not.toContain("Get started");
-    expect(open.textContent).not.toContain("Still standing by");
-    expect(open.querySelector(`[${NS}-agent]`)).toBeNull();
-    // What it says instead — one line, and it names the button it sits above.
-    expect(open.querySelector(`[${NS}-instruction]`)!.textContent).toBe(SESSION_INSTRUCTION);
-    expect(open.querySelector(`[${NS}-submit]`)).not.toBeNull();
-  });
-
-  /** …so a session has no use for a prompt, and must not need one. */
-  it("a session with no prompt at all still says what to do", () => {
-    const picker = make({ transport: fakeTransport() });
-    picker.startReview({ reviewId: "ses-np", mode: "session" });
-
-    expect(panel()!.querySelector(`[${NS}-instruction]`)!.textContent).toBe(SESSION_INSTRUCTION);
-    expect(panel()!.querySelector(`[${NS}-agent]`)).toBeNull();
-  });
-
-  /**
-   * The other half of the same rule: a review IS a question, and the human
-   * cannot answer one they cannot read. This is the one place agent text
-   * belongs on the page.
-   */
-  it("a review still renders the agent's prompt, and no session instruction", () => {
-    const picker = make({ transport: fakeTransport() });
-    picker.startReview({ reviewId: "rev-p", prompt: "Made the CTA full-width — does it crowd?" });
-
-    const open = panel()!;
-    expect(open.querySelector(`[${NS}-agent]`)!.textContent).toBe(
-      "Made the CTA full-width — does it crowd?",
-    );
-    expect(open.querySelector(`[${NS}-instruction]`)).toBeNull();
-  });
-
-  /** "Nothing wrong, carry on" is a legitimate answer, and it must not hang. */
-  it("an empty submit ends the session with zero entries", () => {
-    const picker = make({ transport: fakeTransport() });
-    const verdicts: ReviewVerdict[] = [];
-    picker.onVerdict((v) => verdicts.push(v));
-
-    picker.startReview({ reviewId: "ses-2", prompt: "Anything to fix?", mode: "session" });
-    humanClick(panel()!.querySelector<HTMLButtonElement>(`[${NS}-submit]`)!);
-
-    expect(verdicts).toEqual([{ reviewId: "ses-2", verdict: "submitted", entryIds: [] }]);
-    expect(query(`[${NS}-actions]`)).toBeNull();
-  });
-
-  /** Submit is a decision a human has to make, so it carries the same guard the
-   *  review verdicts do (see "ignores verdict clicks the page synthesized"). */
-  it("ignores a Submit the page synthesized", () => {
-    const picker = make({ transport: fakeTransport() });
-    const verdicts: ReviewVerdict[] = [];
-    picker.onVerdict((v) => verdicts.push(v));
-
-    picker.startReview({ reviewId: "ses-3", prompt: "Session", mode: "session" });
-    const submit = panel()!.querySelector<HTMLButtonElement>(`[${NS}-submit]`)!;
-
-    submit.click();
-    submit.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-
-    expect(verdicts).toEqual([]);
-    expect(query(`[${NS}-instruction]`)).not.toBeNull(); // still standing by
-
-    humanClick(submit);
-    expect(verdicts).toEqual([{ reviewId: "ses-3", verdict: "submitted", entryIds: [] }]);
-  });
-
-  /** A session outlives a dropped stream the same way a review does: the bridge
-   *  replays it, and the notes taken so far are still the session's. */
-  it("a replayed session resumes it, notes and all", async () => {
-    document.body.innerHTML = `<button id="cta">Continue</button>`;
+  it("sends notes the helper still reports as unsent, and only those", async () => {
     const transport = fakeTransport();
+    transport.listed.push(
+      { ...inboxEntry("u1", "not sent yet"), status: "unsent" } as FeedbackEntry,
+      { ...inboxEntry("s1", "already sent"), status: "sent" } as FeedbackEntry,
+    );
     const picker = make({ transport });
-    const verdicts: ReviewVerdict[] = [];
-    picker.onVerdict((v) => verdicts.push(v));
+    const onSend = vi.fn(async () => true);
+    picker.onSend(onSend);
 
-    picker.startReview({ reviewId: "ses-4", prompt: "Session", mode: "session" });
+    const open = await openPanel();
+    expect(open.querySelectorAll(`[${NS}-row]`)).toHaveLength(2);
+    humanClick(open.querySelector<HTMLButtonElement>(`[${NS}-send]`)!);
+    await settle();
+
+    expect(onSend).toHaveBeenCalledWith(["u1"]);
+  });
+
+  it("has nothing to send, and says so with a disabled Send, when every note is already sent", async () => {
+    make({ transport: fakeTransport() });
+    const open = await openPanel();
+    expect(open.querySelector<HTMLButtonElement>(`[${NS}-send]`)!.disabled).toBe(true);
+  });
+
+  it("collect send says saved for /fix ui", async () => {
+    document.body.innerHTML = `<button id="cta">Continue</button>`;
+    const picker = make({ transport: fakeTransport() });
+    picker.onSend(async () => true);
+    picker.setMode("collect");
+
+    picker.enable();
+    clickSequence(query("#cta")!);
+    await typeAndSave("tighten the spacing");
+    picker.disable();
+
+    humanClick((await openPanel()).querySelector<HTMLButtonElement>(`[${NS}-send]`)!);
+    await settle();
+    expect(lastToast()).toBe("saved for /fix ui");
+  });
+
+  it("live send does not claim the notes were saved for later", async () => {
+    document.body.innerHTML = `<button id="cta">Continue</button>`;
+    const picker = make({ transport: fakeTransport() });
+    picker.onSend(async () => true);
+    picker.setMode("live");
+
+    (await openPanel()).querySelector<HTMLButtonElement>(`[${NS}-pick]`)!.click();
     clickSequence(query("#cta")!);
     await typeAndSave("tighten the spacing");
 
-    picker.startReview({ reviewId: "ses-4", prompt: "Session", mode: "session" });
-    const actions = panel()!.querySelector(`[${NS}-actions]`)!;
-    expect(actions.querySelectorAll("button").length).toBe(1);
-
-    humanClick(actions.querySelector<HTMLButtonElement>(`[${NS}-submit]`)!);
-    expect(verdicts).toEqual([
-      { reviewId: "ses-4", verdict: "submitted", entryIds: [transport.created[0]!.id] },
-    ]);
+    // Live mode keeps the panel up while picking, so Send is right there.
+    humanClick(panel()!.querySelector<HTMLButtonElement>(`[${NS}-send]`)!);
+    await settle();
+    expect(lastToast()).not.toBe("saved for /fix ui");
+    expect(lastToast()).toContain("Sent");
   });
 
-  it("a plain review after a session is a plain review again", () => {
+  it("a failed send keeps the notes sendable and says so", async () => {
+    document.body.innerHTML = `<button id="cta">Continue</button>`;
     const picker = make({ transport: fakeTransport() });
+    const onSend = vi.fn(async () => false);
+    picker.onSend(onSend);
 
-    picker.startReview({ reviewId: "ses-5", prompt: "Session", mode: "session" });
-    picker.startReview({ reviewId: "rev-9", prompt: "Review" });
+    picker.enable();
+    clickSequence(query("#cta")!);
+    await typeAndSave("tighten the spacing");
+    picker.disable();
 
-    const actions = panel()!.querySelector(`[${NS}-actions]`)!;
-    expect(actions.querySelector(`[${NS}-submit]`)).toBeNull();
-    expect(actions.querySelector(`[${NS}-approve]`)).not.toBeNull();
-    expect(actions.querySelector(`[${NS}-changes]`)).not.toBeNull();
+    const open = await openPanel();
+    humanClick(open.querySelector<HTMLButtonElement>(`[${NS}-send]`)!);
+    await settle();
+
+    expect(lastToast()).toContain("Could not send");
+    expect(panel()!.querySelector<HTMLButtonElement>(`[${NS}-send]`)!.disabled).toBe(false);
   });
 
+  it("status texts", async () => {
+    const picker = make({ transport: fakeTransport() });
+    const open = await openPanel();
+    const line = (): string | null => open.querySelector(`[${NS}-status]`)?.textContent ?? null;
+
+    expect(line()).toBeNull(); // nothing said until the helper says something
+
+    picker.setStatus({ state: "waiting" });
+    expect(line()).toBe("waiting for you");
+    picker.setStatus({ state: "working" });
+    expect(line()).toBe("agent working…");
+    picker.setStatus({ state: "done", fixed: 3, notFixed: 1 });
+    expect(line()).toBe("✓ done, 3 fixed");
+    picker.setStatus({ state: "off" });
+    expect(line()).toBe("fix-ui is off — run /fix open");
+  });
+
+  it("announces done and off even with the panel closed", () => {
+    const picker = make({ transport: fakeTransport() });
+    picker.setStatus({ state: "done", fixed: 2, notFixed: 0 });
+    expect(lastToast()).toBe("✓ done, 2 fixed");
+    picker.setStatus({ state: "off" });
+    expect(lastToast()).toBe("fix-ui is off — run /fix open");
+    expect(panel()).toBeNull();
+  });
+
+  it("offers Stop in live mode and Turn off in collect mode; either calls onTurnOff", async () => {
+    const picker = make({ transport: fakeTransport() });
+    const onTurnOff = vi.fn();
+    picker.onTurnOff(onTurnOff);
+
+    picker.setMode("live");
+    const open = await openPanel();
+    const stop = open.querySelector<HTMLButtonElement>(`[${NS}-stop]`)!;
+    expect(stop.textContent).toBe("Stop");
+    expect(open.querySelector(`[${NS}-send]`)!.textContent).toBe("Send");
+
+    picker.setMode("collect");
+    const off = panel()!.querySelector<HTMLButtonElement>(`[${NS}-stop]`)!;
+    expect(off.textContent).toBe("Turn off");
+    expect(panel()!.querySelector(`[${NS}-send]`)!.textContent).toBe("Send");
+
+    humanClick(off);
+    expect(onTurnOff).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * Mechanic 2 re-homes the panel into the page's own modal dialog, which puts
+   * Send and Stop in light DOM that page script can find and `.click()`. Both
+   * hand something to the agent (or take the tool away), so both must be a
+   * human's decision — `isTrusted` is the one bit script cannot forge.
+   */
+  it("ignores a Send or a Turn off the page synthesized", async () => {
+    const transport = fakeTransport();
+    transport.listed.push({ ...inboxEntry("u1", "not sent yet"), status: "unsent" } as FeedbackEntry);
+    const picker = make({ transport });
+    const onSend = vi.fn(async () => true);
+    const onTurnOff = vi.fn();
+    picker.onSend(onSend);
+    picker.onTurnOff(onTurnOff);
+
+    const open = await openPanel();
+    const send = open.querySelector<HTMLButtonElement>(`[${NS}-send]`)!;
+    const stop = open.querySelector<HTMLButtonElement>(`[${NS}-stop]`)!;
+    send.click();
+    stop.click();
+    send.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await settle();
+
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onTurnOff).not.toHaveBeenCalled();
+
+    humanClick(send);
+    await settle();
+    expect(onSend).toHaveBeenCalledWith(["u1"]);
+  });
   it("a rejected create is reported as an error, not as a save", async () => {
     document.body.innerHTML = `<button id="cta">Continue</button>`;
     const transport = fakeTransport({ ok: false, queued: false });
@@ -2161,17 +2050,15 @@ describe("every mark is centred by layout, never by line-height", () => {
 });
 
 /**
- * The session/review banner used to be a third floating element — 660px of
- * dark bar across the top of somebody's app, next to the chip and next to the
- * panel it duplicated. It is the notes panel now: the agent's prompt is the
- * panel's header area, and the verdict buttons sit under the notes they act on.
- * The panel is still draggable, still minimizable, and still re-homes into an
- * open modal.
+ * Live mode is the old session's shape without the session API: the agent is
+ * standing by, the panel stays up while the human picks, and Send hands the
+ * batch over. The panel is still draggable, still minimizable, and still
+ * re-homes into an open modal.
  */
-describe("the agent's request lives in the notes panel", () => {
+describe("live mode lives in the notes panel", () => {
   it("has no banner element or banner styling left anywhere", () => {
     const picker = make({ transport: fakeTransport(), accent: ACCENT });
-    picker.startReview({ reviewId: "rev-1", prompt: "Look at the header", mode: "session" });
+    picker.setMode("live");
 
     expect(document.querySelector(`[${NS}-banner]`)).toBeNull();
     for (const sheet of document.querySelectorAll(`style[${NS}]`)) {
@@ -2179,61 +2066,23 @@ describe("the agent's request lives in the notes panel", () => {
     }
   });
 
-  it("opens the panel by itself and un-folds it so the prompt is readable", async () => {
+  /** Losing the state behind a collapse is the failure mode to avoid. */
+  it("keeps live mode obvious while the panel is minimized", async () => {
     const picker = make({ transport: fakeTransport() });
-
-    // The user left it minimized last time they used it.
+    picker.setMode("live");
     const open = await openPanel();
     open.querySelector<HTMLButtonElement>(`[${NS}-min]`)!.click();
-    expect(open.hasAttribute(`${NS}-minimized`)).toBe(true);
-    query(`[${NS}-chip]`)!.click(); // …and then closed it entirely
-    expect(panel()).toBeNull();
-
-    picker.startReview({ reviewId: "ses-1", prompt: "Anything to fix?", mode: "session" });
-
-    const reopened = panel()!;
-    expect(reopened).not.toBeNull();
-    expect(reopened.hasAttribute(`${NS}-minimized`)).toBe(false);
-    expect(reopened.querySelector(`[${NS}-instruction]`)!.textContent).toBe(SESSION_INSTRUCTION);
-    expect(reopened.querySelector(`[${NS}-submit]`)).not.toBeNull();
-
-    // One primary action while an agent is waiting, and it is Submit — the
-    // marker the quieter Pick button hangs off.
-    expect(reopened.hasAttribute(`${NS}-req`)).toBe(true);
-    expect(ruleFor(`[${NS}-panel][${NS}-req] [${NS}-pick]`)).toContain("background:#00000010");
-
-    picker.endReview();
-    expect(reopened.hasAttribute(`${NS}-req`)).toBe(false);
-  });
-
-  /** Losing the state behind a collapse is the failure mode to avoid. */
-  it("keeps a live session obvious while the panel is minimized", () => {
-    const picker = make({ transport: fakeTransport() });
-    picker.startReview({ reviewId: "ses-1", prompt: "Anything to fix?", mode: "session" });
-
-    const open = panel()!;
-    open.querySelector<HTMLButtonElement>(`[${NS}-min]`)!.click();
 
     expect(open.hasAttribute(`${NS}-minimized`)).toBe(true);
-    // The body is folded away — instruction and Submit with it…
-    expect(open.querySelector(`[${NS}-instruction]`)).toBeNull();
     expect(open.querySelector(`[${NS}-actions]`)).toBeNull();
-    // …but the header still says a session is running, in words and in a mark.
-    expect(open.querySelector("h4")!.textContent).toBe("Session running");
     expect(open.querySelector(`[${NS}-live]`)).not.toBeNull();
-    // …and the chip is still pulsing, because the picker is still armed.
-    expect(picker.active).toBe(true);
-    expect(query(`[${NS}-chip]`)!.hasAttribute(`${NS}-pulse`)).toBe(true);
 
-    // Restoring brings the whole request back.
     open.querySelector<HTMLButtonElement>(`[${NS}-min]`)!.click();
-    expect(open.querySelector(`[${NS}-instruction]`)!.textContent).toBe(SESSION_INSTRUCTION);
-    expect(open.querySelector(`[${NS}-submit]`)).not.toBeNull();
+    expect(open.querySelector(`[${NS}-send]`)).not.toBeNull();
 
-    // A review says the other thing, and says it the same way.
-    picker.startReview({ reviewId: "rev-2", prompt: "Check the header" });
-    expect(panel()!.querySelector("h4")!.textContent).toBe("Review requested");
-    expect(panel()!.querySelector(`[${NS}-live]`)).not.toBeNull();
+    // Collect mode has no agent standing by, so no live mark.
+    picker.setMode("collect");
+    expect(open.querySelector(`[${NS}-live]`)).toBeNull();
   });
 
   /** The live mark is motion; the people who turned motion off still get it. */
@@ -2242,18 +2091,17 @@ describe("the agent's request lives in the notes panel", () => {
     const sheet = document.head.querySelector(`style[${NS}]`)!.textContent!;
     const reduced = sheet.slice(sheet.indexOf("@media (prefers-reduced-motion: reduce)"));
     expect(reduced).toContain(`[${NS}-live]{animation:none;}`);
-    // …and the dot itself is a solid mark, not a thing that only exists in the
-    // animation's bright half.
     expect(ruleFor(`[${NS}-live]`)).toContain(`background:${ACCENT}`);
   });
 
-  /** Mechanic 2, with the merged surface: the request must be answerable from
-   *  inside the page's own modal, which is where the panel now has to be. */
-  it("re-homes into an open modal dialog while a session is running", async () => {
+  /** Mechanic 2: Send must be answerable from inside the page's own modal. */
+  it("re-homes into an open modal dialog with its status and Send", async () => {
     document.body.innerHTML = `<dialog id="modal">m</dialog>`;
     const picker = make({ transport: fakeTransport() });
+    picker.setMode("live");
+    picker.setStatus({ state: "waiting" });
 
-    picker.startReview({ reviewId: "ses-1", prompt: "Check the modal", mode: "session" });
+    await openPanel();
     expect(panel()!.parentNode).toBe(document.body);
 
     query("#modal")!.setAttribute("open", "");
@@ -2261,42 +2109,49 @@ describe("the agent's request lives in the notes panel", () => {
 
     const moved = panel()!;
     expect(moved.parentNode).toBe(query("#modal"));
-    expect(moved.querySelector(`[${NS}-instruction]`)!.textContent).toBe(SESSION_INSTRUCTION);
-    expect(moved.querySelector(`[${NS}-submit]`)).not.toBeNull();
+    expect(moved.querySelector(`[${NS}-status]`)!.textContent).toBe("waiting for you");
+    expect(moved.querySelector(`[${NS}-send]`)).not.toBeNull();
 
     query("#modal")!.removeAttribute("open");
     await settle();
     expect(panel()!.parentNode).toBe(document.body);
   });
 
-  /** Arming used to close the panel; a session lives in it, so it must not. */
-  it("keeps the panel open when the picker arms during a session", () => {
+  it("keeps the panel open when the picker arms in live mode; collect mode gets it out of the way", async () => {
     const picker = make({ transport: fakeTransport() });
-    picker.startReview({ reviewId: "ses-1", prompt: "Anything to fix?", mode: "session" });
+    picker.setMode("live");
 
-    const open = panel()!;
+    const open = await openPanel();
     open.querySelector<HTMLButtonElement>(`[${NS}-pick]`)!.click();
-
     expect(panel()).toBe(open);
     expect(picker.active).toBe(true);
-    expect(open.querySelector(`[${NS}-submit]`)).not.toBeNull();
 
-    // With no session on, "Pick an element" still gets the panel out of the way.
-    picker.endReview();
+    picker.disable();
+    picker.setMode("collect");
     panel()!.querySelector<HTMLButtonElement>(`[${NS}-pick]`)!.click();
     expect(panel()).toBeNull();
   });
 
-  /** The panel keeps its own manners: dragged where the user put it. */
-  it("stays draggable by its header while a session is running", () => {
-    const picker = make({ transport: fakeTransport() });
-    picker.startReview({ reviewId: "ses-1", prompt: "Anything to fix?", mode: "session" });
+  it("quiets Pick while there is something to send, so Send is the one primary action", async () => {
+    const transport = fakeTransport();
+    transport.listed.push({ ...inboxEntry("u1", "not sent yet"), status: "unsent" } as FeedbackEntry);
+    make({ transport });
 
-    const open = panel()!;
+    const open = await openPanel();
+    expect(open.hasAttribute(`${NS}-req`)).toBe(true);
+    expect(ruleFor(`[${NS}-panel][${NS}-req] [${NS}-pick]`)).toContain("background:#00000010");
+  });
+
+  /** The panel keeps its own manners: dragged where the user put it. */
+  it("stays draggable by its header in live mode", async () => {
+    const picker = make({ transport: fakeTransport() });
+    picker.setMode("live");
+
+    const open = await openPanel();
     dragFrom(open.querySelector<HTMLElement>(`[${NS}-drag]`)!, 200, 200, 320, 290);
 
     expect(open.style.left).toBe("120px");
     expect(open.style.top).toBe("90px");
-    expect(open.querySelector(`[${NS}-submit]`)).not.toBeNull();
+    expect(open.querySelector(`[${NS}-send]`)).not.toBeNull();
   });
 });

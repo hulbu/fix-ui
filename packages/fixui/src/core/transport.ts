@@ -1,7 +1,8 @@
 import { validateEntry, type FeedbackEntry } from "./entry.js";
 
 /**
- * Talks to the bridge — or to any app-provided endpoint with the same shape.
+ * Talks to the fix-ui helper's `/notes` route: a create POSTs `{ entries: [entry] }`,
+ * a list reads `{ notes }`.
  * Everything it touches is injectable, because core does no ambient IO.
  *
  * Error handling (docs/design.md): a failed create is queued in memory and in
@@ -15,11 +16,12 @@ const QUEUE_KEY = "fixui.queue.v1";
 const BASE_DELAY_MS = 1000;
 const MAX_DELAY_MS = 30_000;
 const MAX_ATTEMPTS = 5;
-const JSON_HEADERS = { "content-type": "application/json" };
 
 export interface TransportOptions {
-  /** Absolute or path, e.g. "http://127.0.0.1:3499/entries" or "/api/ui-feedback". */
+  /** Absolute or path, e.g. "http://127.0.0.1:3499/notes". */
   endpoint: string;
+  /** The helper's token, sent as `x-fixui-token` on every request when set. */
+  token?: string;
   /** Stamped onto outgoing entries when set (wire-only: the bridge routes on it). */
   project?: string;
   fetchImpl?: typeof fetch;
@@ -77,6 +79,13 @@ export function createTransport(opts: TransportOptions): Transport {
   let flushing: Promise<void> | null = null;
   let notified = 0;
   let destroyed = false;
+
+  /** The token rides every request; a GET without one keeps no headers, so it needs no preflight. */
+  function headers(json: boolean): Record<string, string> | undefined {
+    const out: Record<string, string> = json ? { "content-type": "application/json" } : {};
+    if (opts.token !== undefined) out["x-fixui-token"] = opts.token;
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
 
   function request(init: RequestInit, url: string = opts.endpoint): Promise<Response> {
     const impl = opts.fetchImpl ?? globalThis.fetch;
@@ -158,7 +167,8 @@ export function createTransport(opts: TransportOptions): Transport {
     // way to choose where notes land.
     const wire = opts.project === undefined ? entry : { ...entry, project: opts.project };
     try {
-      const res = await request({ method: "POST", headers: JSON_HEADERS, body: JSON.stringify(wire) });
+      // The helper takes a batch; one entry per POST keeps retries per-entry (it dedupes by id).
+      const res = await request({ method: "POST", headers: headers(true), body: JSON.stringify({ entries: [wire] }) });
       if (res.ok) return { ok: true };
       const body: unknown = await res.json().catch(() => null);
       const error = (body as { error?: unknown } | null)?.error;
@@ -248,12 +258,14 @@ export function createTransport(opts: TransportOptions): Transport {
     async list() {
       try {
         // No content-type on the GET: it would force a CORS preflight for nothing.
-        const res = await request({ method: "GET" }, listUrl());
+        const init: RequestInit = { method: "GET" };
+        const auth = headers(false);
+        if (auth) init.headers = auth;
+        const res = await request(init, listUrl());
         if (!res.ok) return [];
         const body: unknown = await res.json();
-        const entries = Array.isArray(body)
-          ? body
-          : (body as { entries?: unknown } | null)?.entries;
+        const wrapped = body as { notes?: unknown; entries?: unknown } | null;
+        const entries = Array.isArray(body) ? body : (wrapped?.notes ?? wrapped?.entries);
         return Array.isArray(entries) ? (entries as FeedbackEntry[]) : [];
       } catch {
         return []; // bridge down — the caller shows an empty panel, not an error
@@ -264,7 +276,7 @@ export function createTransport(opts: TransportOptions): Transport {
       // The bridge routes the delete on the same wire-level project as create.
       const payload = opts.project ? { id, project: opts.project } : { id };
       try {
-        const res = await request({ method: "DELETE", headers: JSON_HEADERS, body: JSON.stringify(payload) });
+        const res = await request({ method: "DELETE", headers: headers(true), body: JSON.stringify(payload) });
         if (!res.ok) return false;
         const body: unknown = await res.json().catch(() => null);
         return (body as { ok?: unknown } | null)?.ok !== false;

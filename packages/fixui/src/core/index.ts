@@ -14,16 +14,11 @@ export {
 } from "./console-buffer.js";
 export { createTransport, type Transport, type TransportOptions } from "./transport.js";
 export {
+  COLLECT_SENT,
   createPicker,
-  SESSION_INSTRUCTION,
+  statusText,
   type Picker,
+  type PickerMode,
   type PickerOptions,
-  type ReviewRequest,
-  type ReviewVerdict,
+  type PickerStatus,
 } from "./picker.js";
-export {
-  connectReviewChannel,
-  type ReviewChannel,
-  type ReviewChannelOptions,
-  type SurfaceDescription,
-} from "./review-channel.js";

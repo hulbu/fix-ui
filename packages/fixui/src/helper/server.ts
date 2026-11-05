@@ -117,8 +117,13 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
     await rename(tmp, serverFile);
   }
 
-  function broadcast(status: Status): void {
-    const chunk = `data: ${JSON.stringify(status)}\n\n`;
+  /** Every page message names the mode, so a page can relabel its controls on any of them. */
+  function message(status: Status | undefined): string {
+    return `data: ${JSON.stringify({ mode, ...status })}\n\n`;
+  }
+
+  function broadcast(status: Status | undefined): void {
+    const chunk = message(status);
     for (const client of sseClients) {
       if (!client.writableEnded && !client.destroyed) client.write(chunk);
     }
@@ -209,8 +214,7 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
     mode = body.mode;
     await writeServerFile();
     refreshIdle();
-    const status = await currentStatus();
-    if (status) broadcast(status);
+    broadcast(await currentStatus());
     sendJson(res, 200, { ok: true, mode });
   });
 
@@ -232,8 +236,9 @@ export async function startHelper(opts: HelperOptions): Promise<Helper> {
       sseClients.delete(res);
       refreshIdle();
     });
+    // Always one message on connect: a page learns the mode even when there is no state to show.
     const status = await currentStatus();
-    if (status && !res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(status)}\n\n`);
+    if (!res.writableEnded && !res.destroyed) res.write(message(status));
   });
 
   routes.add("GET", "/poll", async ({ url, res }) => {
