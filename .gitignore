@@ -3,17 +3,10 @@ node_modules/
 *.log
 
 dist/
-.fix-ui.jsonl
-.fix-ui.reviews.jsonl
-# The running bridge's port and review-channel token, published in its own cwd
-# — a secret, and one that is regenerated every run.
-.fix-ui.json
-# …and the temp file an interrupted publish can leave behind.
-.fix-ui.json.*.tmp
+# A helper's state (notes, journal, port and token) when fixui runs in this repo.
+.fix-ui/
 .superpowers/
 .code-review-graph/
 test-results/
-e2e/fixtures/fixui.js
-e2e/fixtures/react-app.js
 playwright-report/
 .playwright/

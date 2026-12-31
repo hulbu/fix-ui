@@ -12,10 +12,13 @@ import {
   PICK,
   TOAST,
   expect,
-  openFixture,
+  openApp,
   pickAndNote,
+  startHelper,
   test,
 } from "../helpers/fixui";
+
+test.use({ appHtml: "basic.html" });
 
 /**
  * The assertion that would have caught both reports before the author did.
@@ -71,10 +74,10 @@ function expectCentred(gaps: Gaps, axis: "both" | "vertical" = "both"): void {
 
 test("every mark sits dead centre in the control that draws it", async ({
   page,
-  baseURL,
-  bridge,
+  app,
 }) => {
-  await openFixture(page, baseURL!, "basic.html", bridge);
+  await startHelper(app, "open");
+  await openApp(page, app);
 
   // One saved note, so the panel has a row (and therefore a delete button) and
   // the chip has a count on it.
@@ -311,15 +314,15 @@ test("every mark sits dead centre in the control that draws it", async ({
  */
 test("copying a note puts the element and the note on the clipboard", async ({
   page,
-  baseURL,
-  bridge,
+  app,
 }) => {
   // Reading it back is what makes this an assertion rather than a toast check,
   // and reading the clipboard is a permission the browser has to be asked for.
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
-    origin: baseURL!,
+    origin: new URL(app.url).origin,
   });
-  await openFixture(page, baseURL!, "basic.html", bridge);
+  await startHelper(app, "open");
+  await openApp(page, app);
 
   await page.locator(CHIP).click();
   await page.locator(PICK).click();
@@ -338,11 +341,12 @@ test("copying a note puts the element and the note on the clipboard", async ({
   // neighbour: the row goes, and the note goes with it.
   await page.locator(DEL).click();
   await expect(page.locator(DEL)).toHaveCount(0);
-  await expect.poll(async () => (await bridge.entries()).length).toBe(0);
+  await expect.poll(async () => (await app.cli("status")).json.open).toBe(0);
 });
 
-test("a minimized panel still centres the mark it has left", async ({ page, baseURL, bridge }) => {
-  await openFixture(page, baseURL!, "basic.html", bridge);
+test("a minimized panel still centres the mark it has left", async ({ page, app }) => {
+  await startHelper(app, "open");
+  await openApp(page, app);
   await page.locator(CHIP).click();
   await expect(page.locator(PANEL)).toHaveCount(1);
 

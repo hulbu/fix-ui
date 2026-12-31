@@ -4,7 +4,7 @@ import type { FeedbackEntry } from "./entry.js";
 import { createTransport, type Transport, type TransportOptions } from "./transport.js";
 
 const QUEUE_KEY = "fixui.queue.v1";
-const ENDPOINT = "http://127.0.0.1:3499/entries";
+const ENDPOINT = "http://127.0.0.1:3499/notes";
 
 function makeEntry(over: Partial<FeedbackEntry> = {}): FeedbackEntry {
   return {
@@ -52,6 +52,13 @@ function bodyOf(call: [input: RequestInfo | URL, init?: RequestInit]): Record<st
   return JSON.parse(String(call[1]?.body)) as Record<string, unknown>;
 }
 
+/** The one entry a create or flush POST carries in its `{ entries: [...] }` body. */
+function postedEntry(call: [input: RequestInfo | URL, init?: RequestInit]): Record<string, unknown> {
+  const { entries } = bodyOf(call) as { entries: Record<string, unknown>[] };
+  expect(entries).toHaveLength(1);
+  return entries[0]!;
+}
+
 describe("createTransport", () => {
   const live: Transport[] = [];
   const make = (opts: TransportOptions): Transport => {
@@ -82,7 +89,7 @@ describe("createTransport", () => {
     expect(url).toBe(ENDPOINT);
     expect(init?.method).toBe("POST");
     expect(init?.headers).toEqual({ "content-type": "application/json" });
-    expect(JSON.parse(String(init?.body))).toEqual(entry);
+    expect(JSON.parse(String(init?.body))).toEqual({ entries: [entry] });
     expect(storage.data.size).toBe(0);
   });
 
@@ -101,15 +108,15 @@ describe("createTransport", () => {
     await transport.flush();
 
     expect(fetchImpl).toHaveBeenCalledTimes(2);
-    expect(bodyOf(fetchImpl.mock.calls[1]!)).toEqual(entry);
+    expect(postedEntry(fetchImpl.mock.calls[1]!)).toEqual(entry);
     expect(storage.getItem(QUEUE_KEY)).toBeNull();
     expect(onQueueChange).toHaveBeenLastCalledWith(0);
   });
 
   /**
    * docs/design.md "Error handling": an unwritable inbox is answered with the
-   * path the bridge tried, and the adapter surfaces that verbatim. Reporting it
-   * as an unreachable bridge would be false — the bridge answered — and would
+   * path the helper tried, and the adapter surfaces that verbatim. Reporting it
+   * as an unreachable helper would be false — the helper answered — and would
    * hide the one piece of information the developer needs.
    */
   it("queues when the endpoint answers a non-2xx status, and carries its message back", async () => {
@@ -122,7 +129,7 @@ describe("createTransport", () => {
     expect(JSON.parse(storage.getItem(QUEUE_KEY)!)).toHaveLength(1);
   });
 
-  it("says nothing about a bridge that never answered — only a real answer has a message", async () => {
+  it("says nothing about a helper that never answered — only a real answer has a message", async () => {
     const transport = make({
       endpoint: ENDPOINT,
       fetchImpl: failingFetch(),
@@ -142,7 +149,7 @@ describe("createTransport", () => {
     await expect(transport.create(makeEntry())).resolves.toEqual({
       ok: false,
       queued: true,
-      error: "bridge answered 503",
+      error: "fix-ui answered 503",
     });
   });
 
@@ -170,7 +177,7 @@ describe("createTransport", () => {
     transport.pending().length = 0;
     expect(transport.pending()).toHaveLength(2);
 
-    // …and it empties as the bridge takes them.
+    // …and it empties as the helper takes them.
     fetchImpl.mockImplementation(async () => jsonResponse({ ok: true }));
     await transport.flush();
     expect(transport.pending()).toEqual([]);
@@ -190,7 +197,6 @@ describe("createTransport", () => {
   it("retries the queue with exponential backoff 1s, 2s, 4s … capped at 30s", async () => {
     const fetchImpl = failingFetch();
     const storage = createFakeStorage();
-    // No clipboard configured — there is no last resort, so the entry stays queued.
     const transport = make({ endpoint: ENDPOINT, fetchImpl, storage });
 
     await transport.create(makeEntry());
@@ -208,64 +214,19 @@ describe("createTransport", () => {
     expect(JSON.parse(storage.getItem(QUEUE_KEY)!)).toHaveLength(1);
   });
 
-  it("falls back to clipboard after 5 failed flush attempts for an entry", async () => {
+  it("never gives up on an undelivered entry — no last resort takes it out of the queue", async () => {
     const fetchImpl = failingFetch();
-    const clipboard = vi.fn<(text: string) => Promise<void>>(async () => {});
     const onQueueChange = vi.fn();
     const storage = createFakeStorage();
-    const entry = makeEntry();
-    const transport = make({ endpoint: ENDPOINT, fetchImpl, storage, clipboard, onQueueChange });
-
-    await transport.create(entry);
-    expect(onQueueChange).toHaveBeenLastCalledWith(1);
-
-    for (let i = 0; i < 4; i += 1) await transport.flush();
-    expect(clipboard).not.toHaveBeenCalled();
-    expect(JSON.parse(storage.getItem(QUEUE_KEY)!)).toHaveLength(1);
-
-    await transport.flush();
-
-    expect(clipboard).toHaveBeenCalledTimes(1);
-    expect(clipboard).toHaveBeenCalledWith(JSON.stringify(entry));
-    expect(storage.getItem(QUEUE_KEY)).toBeNull();
-    expect(onQueueChange).toHaveBeenLastCalledWith(0);
-
-    await transport.flush();
-    expect(fetchImpl).toHaveBeenCalledTimes(6); // nothing left to send
-  });
-
-  it("copies every entry expiring in the same round as one JSONL clipboard payload", async () => {
-    const a = makeEntry({ id: "a" });
-    const b = makeEntry({ id: "b" });
-    const storage = createFakeStorage({ [QUEUE_KEY]: JSON.stringify([a, b]) });
-    const fetchImpl = failingFetch();
-    const clipboard = vi.fn<(text: string) => Promise<void>>(async () => {});
-    const onQueueChange = vi.fn();
-    const transport = make({ endpoint: ENDPOINT, fetchImpl, storage, clipboard, onQueueChange });
-
-    // Both entries start at zero attempts, so they cross the limit in the same round.
-    for (let i = 0; i < 5; i += 1) await transport.flush();
-
-    expect(clipboard).toHaveBeenCalledTimes(1);
-    const payload = clipboard.mock.calls[0]![0];
-    expect(payload.split("\n").map((line) => JSON.parse(line))).toEqual([a, b]);
-    expect(storage.getItem(QUEUE_KEY)).toBeNull();
-    expect(onQueueChange).toHaveBeenLastCalledWith(0);
-  });
-
-  it("keeps entries queued when the clipboard write is refused", async () => {
-    const fetchImpl = failingFetch();
-    const clipboard = vi.fn<(text: string) => Promise<void>>(async () => {
-      throw new Error("clipboard needs user activation");
-    });
-    const storage = createFakeStorage();
-    const transport = make({ endpoint: ENDPOINT, fetchImpl, storage, clipboard });
+    const transport = make({ endpoint: ENDPOINT, fetchImpl, storage, onQueueChange });
 
     await transport.create(makeEntry());
-    for (let i = 0; i < 5; i += 1) await transport.flush();
+    for (let i = 0; i < 10; i += 1) await transport.flush();
 
-    expect(clipboard).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(11);
     expect(JSON.parse(storage.getItem(QUEUE_KEY)!)).toHaveLength(1);
+    expect(transport.pending()).toHaveLength(1);
+    expect(onQueueChange).toHaveBeenLastCalledWith(1);
   });
 
   it("rejects a malformed entry without posting or queuing it", async () => {
@@ -337,6 +298,33 @@ describe("createTransport", () => {
     await expect(transport.list()).resolves.toEqual([]);
   });
 
+  it("reads the helper's { notes } listing", async () => {
+    const entry = makeEntry();
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({ notes: [entry] }));
+    const transport = make({ endpoint: ENDPOINT, fetchImpl, storage: createFakeStorage() });
+
+    await expect(transport.list()).resolves.toEqual([entry]);
+  });
+
+  it("sends the helper token as x-fixui-token on every request when configured", async () => {
+    const fetchImpl = okFetch({ notes: [] });
+    const transport = make({ endpoint: ENDPOINT, token: "t0k", fetchImpl, storage: createFakeStorage() });
+
+    await transport.create(makeEntry());
+    await transport.list();
+    await transport.remove("entry-1");
+
+    expect(fetchImpl.mock.calls[0]![1]?.headers).toEqual({
+      "content-type": "application/json",
+      "x-fixui-token": "t0k",
+    });
+    expect(fetchImpl.mock.calls[1]![1]?.headers).toEqual({ "x-fixui-token": "t0k" });
+    expect(fetchImpl.mock.calls[2]![1]?.headers).toEqual({
+      "content-type": "application/json",
+      "x-fixui-token": "t0k",
+    });
+  });
+
   it("stamps project onto entries when configured", async () => {
     const fetchImpl = okFetch();
     const transport = make({
@@ -347,7 +335,7 @@ describe("createTransport", () => {
     });
 
     await transport.create(makeEntry());
-    expect(bodyOf(fetchImpl.mock.calls[0]!).project).toBe("/Users/me/app");
+    expect(postedEntry(fetchImpl.mock.calls[0]!).project).toBe("/Users/me/app");
   });
 
   /**
@@ -367,7 +355,7 @@ describe("createTransport", () => {
     });
 
     await transport.create(makeEntry({ id: "entry-2", project: "/Users/me/somewhere-else" }));
-    expect(bodyOf(fetchImpl.mock.calls[0]!).project).toBe("/Users/me/app");
+    expect(postedEntry(fetchImpl.mock.calls[0]!).project).toBe("/Users/me/app");
   });
 
   it("leaves an entry's project alone when nothing is configured", async () => {
@@ -375,7 +363,7 @@ describe("createTransport", () => {
     const transport = make({ endpoint: ENDPOINT, fetchImpl, storage: createFakeStorage() });
 
     await transport.create(makeEntry({ project: "/Users/me/app" }));
-    expect(bodyOf(fetchImpl.mock.calls[0]!).project).toBe("/Users/me/app");
+    expect(postedEntry(fetchImpl.mock.calls[0]!).project).toBe("/Users/me/app");
   });
 
   /** The attack the override closes, end to end: a queue restored from storage
@@ -391,7 +379,7 @@ describe("createTransport", () => {
     });
 
     await transport.flush();
-    expect(bodyOf(fetchImpl.mock.calls[0]!)).toMatchObject({
+    expect(postedEntry(fetchImpl.mock.calls[0]!)).toMatchObject({
       id: "forged",
       project: "/Users/me/app",
     });
@@ -442,7 +430,7 @@ describe("createTransport", () => {
 
     await transport.flush();
 
-    expect(fetchImpl.mock.calls.map((call) => bodyOf(call).id)).toEqual(["a", "b"]);
+    expect(fetchImpl.mock.calls.map((call) => postedEntry(call).id)).toEqual(["a", "b"]);
     expect(storage.getItem(QUEUE_KEY)).toBeNull();
     expect(onQueueChange).toHaveBeenLastCalledWith(0);
   });

@@ -145,9 +145,9 @@ describe("buildEntry", () => {
   });
 
   /**
-   * The bridge refuses an over-long note or selector at its HTTP boundary
-   * (src/bridge/server.ts). Core has to agree, in both directions: an
-   * entry it BUILDS must always be one the bridge accepts, and one it merely
+   * The helper refuses an over-long note or selector at its HTTP boundary
+   * (src/helper/server.ts). Core has to agree, in both directions: an
+   * entry it BUILDS must always be one the helper accepts, and one it merely
    * validates must be rejected here rather than queued and retried forever.
    */
   it("caps note and selector, and refuses to validate anything past the cap", () => {

@@ -14,5 +14,5 @@
 
 - [ ] `make check` is green
 - [ ] New tests fail without this change
-- [ ] No new runtime dependencies in `core` or `embed`
-- [ ] If this touches the bridge's exposure (binding, `Host` check, body caps, the review token), the PR explains the threat model
+- [ ] No new runtime dependencies in `core`
+- [ ] If this touches the helper's exposure (binding, token check, body caps), the PR explains the threat model

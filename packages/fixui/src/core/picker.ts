@@ -4,7 +4,7 @@ import type { Transport } from "./transport.js";
 
 /**
  * The picker: highlight box, note popover, saved-notes panel (which is also
- * where an agent's session or review lives), chip — plus the four picking
+ * where Send, Stop and the helper's status live), chip — plus the four picking
  * mechanics the prototype paid for (docs/design.md "Picking mechanics"):
  *
  *   1. modal dialogs beat z-index — top-layer popovers for the paint order,
@@ -16,7 +16,7 @@ import type { Transport } from "./transport.js";
  *      `click`.
  *
  * All IO is injected: the picker never touches the network except through
- * `transport`, and knows nothing about chrome.*, bundlers, or the bridge.
+ * `transport`, and knows nothing about chrome.*, bundlers, or the helper.
  */
 
 const NS = "data-uifb";
@@ -146,7 +146,7 @@ const CURSOR_CSS = ((): string => {
     ${whileArmed(withDescendants(`[${NS}-drag]`))}{cursor:grab!important;}
     ${whileArmed(withDescendants(buttons))}{cursor:pointer!important;}
     ${whileArmed(withDescendants(grabbing))}{cursor:grabbing!important;}
-    ${whileArmed(`[${NS}-pop] button[disabled]`)}{cursor:default!important;}
+    ${whileArmed(`[${NS}-pop] button[disabled],[${NS}-panel] button[disabled]`)}{cursor:default!important;}
     ${whileArmed(`[${NS}-pop] textarea`)}{cursor:text!important;}
 `;
 })();
@@ -169,52 +169,35 @@ export interface PickerOptions {
 }
 
 /**
- * Which of the two agent-initiated flows the notes panel is hosting.
- *
- * `review` is the original: the agent changed something and wants a yes or a
- * no, so the panel offers Approve / Request changes. `session` is the batched
- * one (docs/agent-integration.md "Sessions"): the agent is standing by, the
- * user points at as many things as they like, and ONE button — Submit — hands
- * the whole batch over. Same channel, same held call, same timeout; only the
- * buttons and the verdict differ.
+ * How the helper is running. `live`: an agent is polling, so Send hands the
+ * batch straight over and the panel stays up while the human picks. `collect`:
+ * nobody is waiting, so Send files the notes for a later `/fix ui`.
  */
-export type ReviewMode = "review" | "session";
+export type PickerMode = "live" | "collect";
 
-/**
- * The whole of what a session's panel says — fixed, and never the agent's own
- * words.
- *
- * The page is the tool; the terminal is the conversation. A session's panel is
- * a small floating control, so its job is to tell the human how to drive it:
- * point, describe, submit. The agent's account of what it changed ("switched
- * the text to dark, since white on yellow was hard to read") is conversation,
- * and it belongs in the terminal where there is room for it and a history to
- * read it in.
- *
- * A review is the one exception, and it is the reason `mode` exists here: a
- * review asks a question the human cannot answer without reading it, so the
- * agent's prompt is rendered there and only there.
- */
-export const SESSION_INSTRUCTION = "Point at an element, describe the fix, then press Submit.";
-
-export interface ReviewRequest {
-  reviewId: string;
-  /** The agent's question. Required for a review, which is a question; ignored
-   *  for a session, whose panel says the same fixed thing every time. */
-  prompt?: string;
-  url?: string;
-  timeoutSeconds?: number;
-  /** Absent means `review` — an older bridge never mentions it. */
-  mode?: ReviewMode;
+/** What the helper last said about the agent's side. */
+export interface PickerStatus {
+  state: "waiting" | "working" | "done" | "off";
+  fixed?: number;
+  notFixed?: number;
 }
 
-export interface ReviewVerdict {
-  reviewId: string;
-  /** `submitted` is a session's only answer: it carries the batch, and an empty
-   *  batch is a legitimate "nothing wrong, carry on". */
-  verdict: "approved" | "changes" | "submitted";
-  entryIds: string[];
+/** The status line's exact copy for each state. */
+export function statusText(status: PickerStatus): string {
+  switch (status.state) {
+    case "waiting":
+      return "waiting for you";
+    case "working":
+      return "agent working…";
+    case "done":
+      return `✓ done, ${status.fixed ?? 0} fixed`;
+    case "off":
+      return "fix-ui is off — run /fix open";
+  }
 }
+
+/** What a collect-mode Send says once the helper has the notes. */
+export const COLLECT_SENT = "saved for /fix ui";
 
 export interface Picker {
   enable(): void;
@@ -222,19 +205,28 @@ export interface Picker {
   toggle(): void;
   destroy(): void;
   readonly active: boolean;
-  /** Panel open on the prompt, picker armed, entry ids tracked — the
-   *  agent-initiated flow. */
-  startReview(req: ReviewRequest): void;
-  /** The request leaves the panel without a verdict (`review-cancelled`). */
-  endReview(): void;
-  onVerdict(cb: (v: ReviewVerdict) => void): () => void;
+  /** Relabels the controls (Stop vs Turn off) and decides whether picking keeps the panel up. */
+  setMode(mode: PickerMode): void;
+  /** Repaints the status line; `done` and `off` are also toasted, since the panel may be closed. */
+  setStatus(status: PickerStatus): void;
+  /** Takes the status line away — the helper said the mode and nothing else. */
+  clearStatus(): void;
+  /**
+   * Send was pressed by a person, with the ids of the notes not sent yet. A
+   * listener may answer a promise: `false` (or a rejection) keeps the notes
+   * sendable and says the send failed; anything else clears them.
+   */
+  onSend(cb: (ids: string[]) => void | Promise<boolean>): () => void;
+  /** Stop (live) or Turn off (collect) was pressed by a person. Answering
+   *  `false` (or rejecting) says the helper could not be reached. */
+  onTurnOff(cb: () => void | Promise<boolean>): () => void;
   /**
    * Re-read the inbox and repaint: the badge, and the panel if one is open.
    *
    * The count used to move only when the panel was opened, so an agent
    * resolving entries left a stale number on the chip until the user clicked
    * it. Cheap and idempotent, so the adapter can call it on any hint that the
-   * inbox moved (`inbox-changed` on the review channel).
+   * inbox moved (any status message from the helper).
    */
   refresh(): void;
 }
@@ -250,8 +242,8 @@ function isShadowRoot(node: Element | ShadowRoot): node is ShadowRoot {
  * in the page's light DOM while a modal is open, where page script can find it
  * and `.click()` it. `isTrusted` is the browser's own word for "this event came
  * from a user, not from script", and it is the one thing script cannot forge —
- * so the two decisions that must be a human's (a verdict on the agent's review,
- * and committing a note) require it. Hovering, highlighting and cancelling do
+ * so the decisions that must be a human's (committing a note, Send, and
+ * Stop / Turn off) require it. Hovering, highlighting and cancelling do
  * not: they cost nothing and the check would only make the picker feel broken
  * under a test harness that synthesizes events.
  */
@@ -310,7 +302,7 @@ export function createPicker(opts: PickerOptions): Picker {
   /**
    * Notes this picker took that the transport has not delivered yet (queued
    * for retry). `list()` can't see them — and it answers `[]` for an empty
-   * inbox AND for an unreachable bridge alike — so hydration must merge them
+   * inbox AND for an unreachable helper alike — so hydration must merge them
    * back in rather than trust the listing wholesale. Losing them here would
    * tell the user their note vanished while the transport is still retrying it.
    *
@@ -321,16 +313,19 @@ export function createPicker(opts: PickerOptions): Picker {
    * indistinguishable from having lost the lot.
    */
   const unconfirmed = new Map<string, FeedbackEntry>();
-  let review: {
-    reviewId: string;
-    entryIds: string[];
-    armed: boolean;
-    mode: ReviewMode;
-    /** The agent's own words, kept so every repaint of a REVIEW restates them.
-     *  A session never paints this — see SESSION_INSTRUCTION. */
-    prompt: string;
-  } | null = null;
-  const verdictListeners = new Set<(v: ReviewVerdict) => void>();
+  let mode: PickerMode = "collect";
+  let status: PickerStatus | null = null;
+  /**
+   * Notes not sent yet: the ones saved here since the last successful Send,
+   * plus the ones the helper's listing still reports as `unsent` (a reload
+   * forgets the first set, the listing does not). Kept apart so a listing
+   * that raced a save cannot drop the note just saved.
+   */
+  const savedHere = new Set<string>();
+  let listedUnsent = new Set<string>();
+  let sending = false;
+  const sendListeners = new Set<(ids: string[]) => void | Promise<boolean>>();
+  const turnOffListeners = new Set<() => void | Promise<boolean>>();
   const toasts = new Set<HTMLElement>();
   const toastTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -417,36 +412,30 @@ export function createPicker(opts: PickerOptions): Picker {
       background:transparent;color:#94a3b8;}
     [${NS}-min]:hover{background:#00000010;color:#1c1c1c;}
     [${NS}-panel][${NS}-minimized] [${NS}-min] svg{transform:rotate(180deg);}
-    /* "A session is live", in the one place that survives being minimized: the
+    /* "Live with an agent", in the one place that survives being minimized: the
        header bar. A solid accent dot — visible on its own, with the chip's own
        pulse borrowed on top for anyone who is looking at the panel rather than
        at the chip. Reduced motion stills it below; the dot stays. */
     [${NS}-live]{flex:none;width:8px;height:8px;border-radius:999px;
       background:${accent};box-shadow:0 0 0 3px ${accent}33;
       animation:${NS}-glyph-pulse 1.8s ease-in-out infinite;}
-    /* The agent's own words. A tinted block rather than a bar across the top of
-       the app: it is the panel's subject line, and the notes below it are what
-       the buttons at the bottom act on. */
-    [${NS}-agent]{margin:0 0 10px;padding:8px 10px;border-radius:10px;
-      background:${accent}14;border:1px solid ${accent}55;color:#1c1c1c;}
-    /* A session's one line: how to drive the panel, not what the agent said.
-       Quieter than the review block on purpose — it is standing instruction
-       rather than a question waiting on an answer. */
-    [${NS}-instruction]{margin:0 0 10px;color:#00000088;}
+    /* The helper's one line about the agent's side — quiet, it is a status. */
+    [${NS}-status]{margin:0 0 10px;color:#00000088;font-weight:600;}
     /* Separated from the list, because that is what they act on. */
     [${NS}-actions]{display:flex;gap:6px;margin-top:10px;padding-top:10px;
       border-top:1px solid #00000014;}
     [${NS}-actions] button{flex:1;border:0;cursor:pointer;border-radius:999px;
       padding:8px 12px;font:600 13px system-ui,sans-serif;}
-    [${NS}-approve],[${NS}-submit]{background:${accent};color:#fff;}
-    [${NS}-changes]{background:#00000010;color:#1c1c1c;}
+    [${NS}-actions] button[disabled]{opacity:.5;cursor:default;}
+    [${NS}-send]{background:${accent};color:#fff;}
+    [${NS}-stop]{background:#00000010;color:#1c1c1c;}
     [${NS}-row]{display:flex;align-items:flex-start;gap:8px;padding:8px;
       border:1px solid #00000014;border-radius:10px;margin-bottom:6px;}
     [${NS}-row] p{margin:0;flex:1;}
     [${NS}-row] p b{display:block;font-weight:600;}
     [${NS}-row] p span{display:block;margin-top:2px;color:#00000066;
       font:11px ui-monospace,monospace;word-break:break-all;}
-    /* A note the bridge has not taken yet. Dashed rather than dimmed: it is not
+    /* A note the helper has not taken yet. Dashed rather than dimmed: it is not
        a lesser note, it is one still on its way — and after a reload it is the
        whole of what the panel has, so it must not look disabled. */
     [${NS}-row][${NS}-queued]{border-style:dashed;border-color:${accent}88;
@@ -479,14 +468,10 @@ export function createPicker(opts: PickerOptions): Picker {
       display:flex;align-items:center;justify-content:center;gap:7px;
       border-radius:999px;padding:8px 14px;background:${accent};color:#fff;
       font:600 13px system-ui,sans-serif;margin-top:2px;}
-    /* While an agent is waiting, the panel has exactly one primary action and
-       it is the one that answers them. Picking is still available — the human
-       may have pressed Escape — but two full-width accent buttons stacked on
-       each other is two things claiming to be the point. */
+    /* With notes to send, the panel has exactly one primary action and it is
+       Send. Picking is still available, but two full-width accent buttons
+       stacked on each other is two things claiming to be the point. */
     [${NS}-panel][${NS}-req] [${NS}-pick]{background:#00000010;color:#1c1c1c;}
-    [${NS}-hint]{margin:10px 0 0;text-align:center;color:#00000088;}
-    [${NS}-hint] code{background:#00000010;border-radius:6px;padding:1px 6px;
-      font:600 12px ui-monospace,monospace;}
     /* "Armed" as motion, since neither the colour nor the chip's own geometry
        moves — the circle is static in every state. Only the GLYPH inside it
        pulses, and only in opacity: subtle, slow, and shallow on purpose, since
@@ -707,18 +692,35 @@ ${CURSOR_CSS}  `;
     const known = listed.filter((e) => e.id && e.note);
     // Anything the inbox now reports is confirmed and stops being ours to keep.
     for (const entry of known) unconfirmed.delete(entry.id);
+    listedUnsent = new Set(known.filter((e) => statusOf(e) === "unsent").map((e) => e.id));
+    // Sent from somewhere else (another tab, `/fix ui`): no longer ours to send.
+    for (const entry of known) {
+      const state = statusOf(entry);
+      if (typeof state === "string" && state !== "unsent") savedHere.delete(entry.id);
+    }
     entries = [...known, ...unconfirmed.values()];
     updateBadge();
     renderPanel();
+  }
+
+  /** The helper's note status, which rides on each listed entry. */
+  function statusOf(entry: FeedbackEntry): unknown {
+    return (entry as FeedbackEntry & { status?: unknown }).status;
+  }
+
+  /** Ids Send would hand over. A note still queued in the transport is not on
+   *  the helper yet, so it waits for the next Send. */
+  function sendableIds(): string[] {
+    return [...new Set([...savedHere, ...listedUnsent])].filter((id) => !unconfirmed.has(id));
   }
 
   /**
    * Put the transport's undelivered notes back before anything else happens.
    *
    * Synchronous and first, so the badge is right on the paint after a reload
-   * rather than after a round trip to a bridge that — by the very fact these
+   * rather than after a round trip to a helper that — by the very fact these
    * entries are still queued — is probably not answering. `hydrate()` then
-   * merges the inbox on top and drops whatever the bridge has since confirmed.
+   * merges the inbox on top and drops whatever the helper has since confirmed.
    */
   function seedUnconfirmed(): void {
     let queued: FeedbackEntry[];
@@ -1076,9 +1078,9 @@ ${CURSOR_CSS}  `;
     if (!panel) return;
     panel.textContent = "";
     panel.toggleAttribute(`${NS}-minimized`, minimized);
-    // "An agent is waiting on this panel" — what the quieter Pick button hangs
-    // off, and true whether or not the panel is folded away.
-    panel.toggleAttribute(`${NS}-req`, review !== null);
+    // "Send is the point right now" — what the quieter Pick button hangs off.
+    const sendable = sendableIds();
+    panel.toggleAttribute(`${NS}-req`, sendable.length > 0);
 
     // The whole header is the drag handle — rows and their buttons stay rows
     // and buttons, so deleting a note can never turn into a drag. A re-render
@@ -1097,17 +1099,8 @@ ${CURSOR_CSS}  `;
     grip.setAttribute(`${NS}-grip`, "");
     grip.setAttribute("aria-hidden", "true");
 
-    // While an agent is waiting, the header says so — because the header is
-    // ALL that is left when the panel is minimized, and a live session hidden
-    // behind a collapse is the failure this whole merge exists to avoid.
     const title = document.createElement("h4");
-    title.textContent = review
-      ? review.mode === "session"
-        ? "Session running"
-        : "Review requested"
-      : entries.length > 0
-        ? `Saved notes (${entries.length})`
-        : "UI notes";
+    title.textContent = entries.length > 0 ? `Saved notes (${entries.length})` : "UI notes";
 
     // Not an X. Closing is the scarier promise ("is my note gone?"); what the
     // user wants when the panel covers the thing they are reviewing is to put
@@ -1125,9 +1118,10 @@ ${CURSOR_CSS}  `;
     });
 
     head.append(grip);
-    // The second half of "still obviously live": a mark, for the glance that
-    // does not read the title. Decorative — the title already says it in words.
-    if (review) {
+    // "An agent is standing by", in the header — because the header is ALL
+    // that is left when the panel is minimized. Decorative: the status line
+    // says it in words.
+    if (mode === "live") {
       const live = document.createElement("span");
       live.setAttribute(`${NS}-live`, "");
       live.setAttribute("aria-hidden", "true");
@@ -1138,33 +1132,15 @@ ${CURSOR_CSS}  `;
     // Minimized IS the header bar — and it stays wherever it was dragged to.
     if (minimized) return;
 
-    // What the panel is for, at the top of it — and which of the two it says is
-    // the whole difference between the modes.
-    //
-    // A REVIEW restates the agent's prompt: it asked a question, and a question
-    // you cannot read is a question you cannot answer.
-    //
-    // A SESSION says the same fixed line every time. The agent's report of what
-    // it changed goes to the terminal (skills/fix-ui/SKILL.md, "Reporting");
-    // rendering it here turned a 290px control into a message surface, restating
-    // prose the human had already read in the conversation they were having.
-    if (review?.mode === "session") {
-      const how = document.createElement("p");
-      how.setAttribute(`${NS}-instruction`, "");
-      how.textContent = SESSION_INSTRUCTION;
-      panel.append(how);
-    } else if (review) {
-      const agent = document.createElement("p");
-      agent.setAttribute(`${NS}-agent`, "");
-      // textContent, never innerHTML: the prompt is somebody else's text.
-      agent.textContent = review.prompt;
-      panel.append(agent);
+    // The agent's side, in the helper's words — only once it has said something.
+    if (status) {
+      const line = document.createElement("p");
+      line.setAttribute(`${NS}-status`, "");
+      line.textContent = statusText(status);
+      panel.append(line);
     }
 
-    // "No notes yet — pick an element and describe the fix" is the instruction
-    // above, worded twice; a session shows one of them, and it is the one that
-    // also names the button.
-    if (entries.length === 0 && review?.mode !== "session") {
+    if (entries.length === 0) {
       const empty = document.createElement("p");
       empty.style.color = "#00000088";
       empty.style.margin = "0 0 10px";
@@ -1175,7 +1151,7 @@ ${CURSOR_CSS}  `;
     for (const entry of entries) {
       const row = document.createElement("div");
       row.setAttribute(`${NS}-row`, "");
-      // Still ours, not the bridge's. A restored note looks exactly like a saved
+      // Still ours, not the helper's. A restored note looks exactly like a saved
       // one otherwise, and "saved" would be a claim nobody has made yet.
       const waiting = unconfirmed.has(entry.id);
       row.toggleAttribute(`${NS}-queued`, waiting);
@@ -1190,7 +1166,7 @@ ${CURSOR_CSS}  `;
         // cannot tell the dashed border from the solid one.
         const mark = document.createElement("em");
         mark.setAttribute(`${NS}-waiting`, "");
-        mark.textContent = "Queued — waiting for the bridge";
+        mark.textContent = "Queued — waiting for fix-ui";
         text.append(mark);
       }
       // Copy first, delete second: copy is the harmless one, and the
@@ -1228,41 +1204,21 @@ ${CURSOR_CSS}  `;
     pick.append(pickMark(), pickLabel);
     pick.addEventListener("click", () => {
       // Normally the panel gets out of the way of the thing being picked. Not
-      // during a session: the prompt and the button that ends it live in here,
-      // and closing the panel would take the agent's question off the screen.
-      if (!review) closePanel();
+      // in live mode: the agent is standing by and Send lives in here.
+      if (mode !== "live") closePanel();
       enable();
     });
     panel.append(pick);
 
-    if (entries.length > 0 && !review) {
-      const hint = document.createElement("p");
-      hint.setAttribute(`${NS}-hint`, "");
-      const code = document.createElement("code");
-      code.textContent = "fix ui";
-      hint.append("Done? Ask your agent to ", code, " and fix these.");
-      panel.append(hint);
-    }
-
-    // Last, and deliberately so: they act on the notes listed above them, and
-    // that is exactly what the reading order should say. (The hint above is
-    // suppressed while one is up — "ask your agent to fix ui" is the wrong
-    // advice when an agent is already holding a call open on this very list.)
-    if (review) {
-      const actions = document.createElement("div");
-      actions.setAttribute(`${NS}-actions`, "");
-      // A session is not a yes-or-no question, so it does not ask one: the user
-      // leaves as many notes as they like and hands the batch over with Submit.
-      actions.append(
-        ...(review.mode === "session"
-          ? [verdictButton("submit", "Submit", "submitted")]
-          : [
-              verdictButton("approve", "Approve", "approved"),
-              verdictButton("changes", "Request changes", "changes"),
-            ]),
-      );
-      panel.append(actions);
-    }
+    // Last, and deliberately so: Send acts on the notes listed above it, and
+    // that is exactly what the reading order should say.
+    const actions = document.createElement("div");
+    actions.setAttribute(`${NS}-actions`, "");
+    const send = humanButton("send", "Send", () => void sendNotes());
+    send.disabled = sending || sendable.length === 0;
+    const stop = humanButton("stop", mode === "live" ? "Stop" : "Turn off", () => void turnOff());
+    actions.append(send, stop);
+    panel.append(actions);
   }
 
   /**
@@ -1323,6 +1279,8 @@ ${CURSOR_CSS}  `;
     }
     entries = entries.filter((e) => e.id !== id);
     unconfirmed.delete(id);
+    savedHere.delete(id);
+    listedUnsent.delete(id);
     updateBadge();
     renderPanel();
   }
@@ -1516,11 +1474,11 @@ ${CURSOR_CSS}  `;
     }
 
     entries.push(entry);
-    review?.entryIds.push(entry.id);
+    savedHere.add(entry.id);
     if (!result.ok) unconfirmed.set(entry.id, entry); // queued: the inbox hasn't got it yet
     // A saved note ends the PICK, not the picking. Nothing here calls
     // `disable()`: leaving several notes is the ordinary case (it is the whole
-    // gesture a session is built around), and standing the picker down after
+    // gesture a batch is built around), and standing the picker down after
     // each one made the human re-arm to say the thing they had already said.
     // The ways out are unchanged and all deliberate — Escape, the chip, and
     // `disable()`. Only the highlight is reset, so the next pick starts clean.
@@ -1536,12 +1494,12 @@ ${CURSOR_CSS}  `;
       opts.onSaved?.(entry);
     } else if (result.error !== undefined) {
       // The endpoint answered and said why (an unwritable inbox names the path
-      // it tried). Verbatim, per docs/design.md "Error handling" — "bridge
+      // it tried). Verbatim, per docs/design.md "Error handling" — "helper
       // unreachable" would be a lie AND would hide the path. Still queued.
       toast(result.error);
     } else {
       // Durably queued by the transport; it retries with backoff.
-      toast(`Bridge unreachable — queued (${entries.length})`);
+      toast(`fix-ui unreachable — queued (${entries.length})`);
     }
   }
 
@@ -1559,106 +1517,99 @@ ${CURSOR_CSS}  `;
     toastTimers.add(timer);
   }
 
-  // --- Review (agent → human, docs/agent-integration.md Direction 2) -------
+  // --- Send / Stop / status (the helper's side of the panel) ---------------
 
   /**
-   * One of the panel's action buttons. Every one of them ends a held agent
-   * call, which is a decision that has to be a human's — hence `isHuman` on all
-   * three (see the note on that function): Submit is exactly as much of a
-   * decision as Approve. It matters more, not less, now that these buttons live
-   * in the panel: the panel re-homes into the page's own modal dialog, which
-   * puts them in light DOM that page script can find and `.click()`.
+   * One of the panel's action buttons. Send hands notes to an agent and Stop
+   * takes the tool away, so both must be a human's decision — hence `isHuman`
+   * (see the note on that function). It matters because the panel re-homes
+   * into the page's own modal dialog, which puts these buttons in light DOM
+   * that page script can find and `.click()`.
    */
-  function verdictButton(
-    attribute: string,
-    label: string,
-    verdict: ReviewVerdict["verdict"],
-  ): HTMLButtonElement {
+  function humanButton(attribute: string, label: string, act: () => void): HTMLButtonElement {
     const button = document.createElement("button");
     button.setAttribute(`${NS}-${attribute}`, "");
     button.textContent = label;
     button.addEventListener("click", (e) => {
-      if (!isHuman(e)) return;
+      if (!isHuman(e) || button.disabled) return;
       e.stopPropagation();
-      emitVerdict(verdict);
+      act();
     });
     return button;
   }
 
-  /**
-   * The agent's request opens the notes panel and lives in it.
-   *
-   * It used to be a third floating element — a 660px bar across the top of
-   * somebody's app, beside the chip and beside the panel whose list it was
-   * asking about. One surface is the honest shape: the prompt is the panel's
-   * subject line, the notes are the panel's list, and the buttons at the bottom
-   * hand that list over. Everything the panel already does — dragging,
-   * minimizing, re-homing into an open modal, repainting in place without
-   * losing the scroll — now applies to the review for free.
-   */
-  function startReview(req: ReviewRequest): void {
-    // The bridge replays `review-requested` to every new subscriber, so a
-    // dropped stream (an SSE reconnect, the extension's worker reviving) calls
-    // this again for the review already running. That is a RESUME, not a new
-    // review: rebuilding the state would throw away the ids of notes taken so
-    // far and report `changes` with nothing to act on — the one verdict pair
-    // the agent cannot use.
-    const resumed = review?.reviewId === req.reviewId ? review : null;
-    if (!resumed) endReview(); // a different review: stand the old one down first
-    review = resumed ?? {
-      reviewId: req.reviewId,
-      entryIds: [],
-      armed: !active,
-      // A bridge that never mentions a mode is asking for the original review.
-      mode: req.mode ?? "review",
-      prompt: req.prompt ?? "",
-    };
-    // A resume may restate the prompt; the ids it has already collected stay.
-    review.prompt = req.prompt ?? "";
-    // A NEW request has to be readable the moment it arrives — a panel the user
-    // folded away an hour ago would otherwise hide the question. A RESUME is
-    // left alone: if it is minimized, the human minimized it during this very
-    // session, on purpose, and the header still says the session is live.
-    if (!resumed) minimized = false;
-    enable(); // the plugin activates itself — the human never hunts for the chip
-    // …and the panel comes up with it, carrying the prompt and the buttons.
-    if (panel) renderPanel();
-    else openPanel();
-  }
-
-  function endReview(): void {
-    const current = review;
-    review = null;
-    if (current?.armed) disable();
-    // The prompt and its buttons go; the notes, and the panel, stay.
+  async function sendNotes(): Promise<void> {
+    const ids = sendableIds();
+    if (sending || ids.length === 0) return;
+    sending = true;
+    renderPanel();
+    let ok: boolean;
+    try {
+      const answers = await Promise.all([...sendListeners].map((listener) => listener(ids)));
+      ok = answers.every((answer) => answer !== false);
+    } catch {
+      ok = false;
+    }
+    sending = false;
+    if (ok) {
+      for (const id of ids) {
+        savedHere.delete(id);
+        listedUnsent.delete(id);
+      }
+      toast(mode === "collect" ? COLLECT_SENT : `Sent (${ids.length}) to your agent`);
+      void hydrate();
+    } else {
+      toast("Could not send — is fix-ui running?");
+    }
     renderPanel();
   }
 
-  function emitVerdict(verdict: ReviewVerdict["verdict"]): void {
-    const current = review;
-    if (!current) return;
-    const result: ReviewVerdict = {
-      reviewId: current.reviewId,
-      verdict,
-      entryIds: [...current.entryIds],
-    };
-    endReview();
-    for (const listener of [...verdictListeners]) listener(result);
+  async function turnOff(): Promise<void> {
+    disable();
+    let ok: boolean;
+    try {
+      const answers = await Promise.all([...turnOffListeners].map((listener) => listener()));
+      ok = answers.every((answer) => answer !== false);
+    } catch {
+      ok = false;
+    }
+    if (!ok) toast("Could not stop — is fix-ui running?");
   }
 
-  function onVerdict(cb: (v: ReviewVerdict) => void): () => void {
-    verdictListeners.add(cb);
+  function setMode(next: PickerMode): void {
+    if (next === mode) return;
+    mode = next;
+    renderPanel();
+  }
+
+  function setStatus(next: PickerStatus): void {
+    const changed = status?.state !== next.state || status?.fixed !== next.fixed;
+    status = { ...next };
+    renderPanel();
+    // The panel may well be closed; the two outcomes a person must not miss
+    // are said out loud as well.
+    if (changed && (next.state === "done" || next.state === "off")) toast(statusText(next));
+  }
+
+  function clearStatus(): void {
+    if (!status) return;
+    status = null;
+    renderPanel();
+  }
+
+  function subscribe<T>(set: Set<T>, listener: T): () => void {
+    set.add(listener);
     return () => {
-      verdictListeners.delete(cb);
+      set.delete(listener);
     };
   }
 
   // --- Arming (mechanic 3: window + capture) -------------------------------
   function enable(): void {
     if (active) return;
-    // The panel is normally in the way of the thing being picked — except when
-    // it is hosting the agent's request, which is the reason picking started.
-    if (!review) closePanel();
+    // The panel is normally in the way of the thing being picked — except in
+    // live mode, where an agent is standing by and Send lives in it.
+    if (mode !== "live") closePanel();
     active = true;
     // window + capture runs before any page listener on document (a page's
     // own capture-phase handler — a modal opener, say — would otherwise win
@@ -1710,12 +1661,11 @@ ${CURSOR_CSS}  `;
     // Belt and braces: `disable()` is a no-op when the picker was never armed,
     // and destroy() must leave nothing of ours on the document either way.
     document.documentElement.removeAttribute(ARMED);
-    // Also ends the panel drag and drops its window listeners — and takes the
-    // agent's request with it, since the panel is where that lives now.
+    // Also ends the panel drag and drops its window listeners.
     closePanel();
     chipDrag.stop(); // …and the chip's, if the page went away mid-gesture
-    review = null;
-    verdictListeners.clear();
+    sendListeners.clear();
+    turnOffListeners.clear();
     dialogWatcher.disconnect();
     window.removeEventListener("keydown", onHotkey, true);
     for (const timer of toastTimers) clearTimeout(timer);
@@ -1736,9 +1686,11 @@ ${CURSOR_CSS}  `;
     get active() {
       return active;
     },
-    startReview,
-    endReview,
-    onVerdict,
+    setMode,
+    setStatus,
+    clearStatus,
+    onSend: (cb) => subscribe(sendListeners, cb),
+    onTurnOff: (cb) => subscribe(turnOffListeners, cb),
     refresh() {
       void hydrate();
     },

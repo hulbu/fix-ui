@@ -10,8 +10,8 @@ export const MAX_CONSOLE_ERRORS = 5;
 export const MAX_CONSOLE_MESSAGE = 300;
 export const MAX_CONSOLE_SOURCE = 160;
 /** Generous for anything a person types, and small enough that nothing can use
- *  an inbox as storage. The bridge enforces the same numbers at its own HTTP
- *  boundary (src/bridge/server.ts) — keep the two in step. */
+ *  an inbox as storage. The helper enforces the same numbers at its own HTTP
+ *  boundary (src/helper/server.ts) — keep the two in step. */
 export const MAX_NOTE = 10_000;
 export const MAX_SELECTOR = 2000;
 
@@ -34,7 +34,7 @@ export interface FeedbackEntry {
   userAgent: string;
   createdAt: string;
   consoleErrors?: ConsoleError[];
-  /** Wire-only: the bridge routes on it and strips it before writing. */
+  /** Wire-only: the helper routes on it and strips it before writing. */
   project?: string;
 }
 
@@ -66,7 +66,7 @@ export function validateEntry(x: unknown): x is FeedbackEntry {
 
   if (entry.v !== 1) return false;
   if (!isFilledString(entry.id)) return false;
-  // Capped as well as filled: an entry that the bridge would refuse must not be
+  // Capped as well as filled: an entry that the helper would refuse must not be
   // queued here, or the transport retries it with backoff forever.
   if (!isFilledString(entry.note) || entry.note.length > MAX_NOTE) return false;
   if (!isFilledString(entry.selector) || entry.selector.length > MAX_SELECTOR) return false;

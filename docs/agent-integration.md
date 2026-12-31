@@ -1,3 +1,5 @@
+> **Superseded by docs/superpowers/specs/2026-11-04-fix-command-design.md (0.5.0).**
+
 # fix-ui — agent integration
 
 How feedback reaches an agent, and how an agent brings a human into the

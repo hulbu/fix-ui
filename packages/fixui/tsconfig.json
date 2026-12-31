@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "noEmit": true,
+    "types": ["node"],
+    "rootDir": "."
+  },
+  // Typecheck only: the shipped artifacts are bundled by build.mjs (esbuild).
+  "include": ["src/**/*.ts", "vitest.config.ts", "vitest.global-setup.ts"]
+}

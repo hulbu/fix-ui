@@ -1,15 +1,19 @@
 name: Release
 
-# Publishes when main gains a new version — i.e. when `development` merges in
-# with a bumped `packages/fixui/package.json`.
+# Two channels, one per long-lived branch:
 #
-#   git switch development
-#   npm version patch --workspace fixui   # or minor / major
-#   git push
-#   # open a PR to main, merge it → this runs
+#   development → every merge publishes a test build, `X.Y.Z-next.N`, under the
+#                 `next` dist-tag: `npx fixui@next init`. Nobody on `latest`
+#                 ever receives it.
+#   main        → publishes the version in packages/fixui/package.json under
+#                 `latest`, only when npm does not have it yet, so a merge that
+#                 changes no version is a no-op rather than a failed run.
 #
-# It publishes only when the version in the tree is not already on npm, so an
-# ordinary merge that changes no version is a no-op rather than a failed run.
+# To release: bump `version` in packages/fixui/package.json on development,
+# then merge development into main.
+#
+# Both channels live in this one file because npm's trusted publisher is bound
+# to a workflow filename. Renaming or splitting it breaks publishing.
 #
 # Auth accepts either mechanism, so whichever you configure works:
 #   • OIDC trusted publishing — no secret at all. Configure at
@@ -20,10 +24,12 @@ name: Release
 
 on:
   push:
-    branches: [main]
+    branches: [main, development]
 
 concurrency:
-  group: release
+  # Per branch: GitHub keeps only one pending run per group, so in a shared
+  # group a development merge could silently replace a waiting main release.
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -55,19 +61,37 @@ jobs:
       - run: pnpm --filter e2e exec playwright install --with-deps chromium
       - run: pnpm --filter e2e test
 
-      - name: Is this version already published?
+      - name: Pick the version and channel
         id: check
+        working-directory: packages/fixui
         run: |
-          local_version=$(node -p "require('./packages/fixui/package.json').version")
-          published=$(npm view fixui version 2>/dev/null || echo "none")
-          echo "local=$local_version" >> "$GITHUB_OUTPUT"
-          if [ "$local_version" = "$published" ]; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::fixui@$local_version is already on npm — nothing to release."
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Releasing fixui@$local_version (npm has $published)."
+          version=$(node -p "require('./package.json').version")
+          tag=latest
+
+          if [ "$GITHUB_REF_NAME" != "main" ]; then
+            tag=next
+            # `1.2.3-next.4` sorts BELOW `1.2.3`. Once 1.2.3 is out, test builds
+            # must count towards 1.2.4 or `next` would be older than `latest`.
+            if npm view "fixui@$version" version 2>/dev/null | grep -q .; then
+              version=$(node -p "const [a, b, c] = '$version'.split('.'); [a, b, +c + 1].join('.')")
+            fi
+            version="$version-next.$GITHUB_RUN_NUMBER"
+            # In the runner's checkout only; never committed.
+            npm version "$version" --no-git-tag-version
           fi
+
+          publish=true
+          if npm view "fixui@$version" version 2>/dev/null | grep -q .; then
+            publish=false
+            echo "::notice::fixui@$version is already on npm — nothing to release."
+          else
+            echo "::notice::Releasing fixui@$version as '$tag'."
+          fi
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
 
       # No `registry-url` on setup-node and no NODE_AUTH_TOKEN here, deliberately.
       # `registry-url` writes an .npmrc line reading the token from that env var;
@@ -78,16 +102,17 @@ jobs:
       # `npm`, not `pnpm`: OIDC trusted publishing is an npm CLI feature and
       # pnpm does not perform the token exchange. The only reason this ever used
       # pnpm was rewriting `workspace:*` dependencies, and the single-package
-      # merge left none — `fixui` depends on the MCP SDK and nothing local.
+      # merge left none — `fixui` has no runtime dependencies.
       # `--provenance` records where the artifact was built, which OIDC makes
       # free. `prepack` still builds, whichever CLI runs it.
       - name: Publish
         if: steps.check.outputs.publish == 'true'
-        run: npm publish --provenance --access public
+        run: npm publish --provenance --access public --tag ${{ steps.check.outputs.tag }}
         working-directory: packages/fixui
 
+      # Official releases only: a git tag per test build would bury them.
       - name: Tag the release
-        if: steps.check.outputs.publish == 'true'
+        if: steps.check.outputs.publish == 'true' && github.ref_name == 'main'
         run: |
-          git tag "v${{ steps.check.outputs.local }}"
-          git push origin "v${{ steps.check.outputs.local }}"
+          git tag "v${{ steps.check.outputs.version }}"
+          git push origin "v${{ steps.check.outputs.version }}"

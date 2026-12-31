@@ -1,8 +1,8 @@
 name: CI
 
-# Every pull request, and every push to a long-lived branch. `main` also has
-# release.yml, which reruns this gate before publishing — deliberately, so a
-# release is never trusted to a check that ran on a different tree.
+# Every pull request, and every push to a long-lived branch. Those branches also
+# have release.yml, which reruns this gate before publishing — deliberately, so
+# a release is never trusted to a check that ran on a different tree.
 
 on:
   push:

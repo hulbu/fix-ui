@@ -1,30 +1,29 @@
 import { validateEntry, type FeedbackEntry } from "./entry.js";
 
 /**
- * Talks to the bridge — or to any app-provided endpoint with the same shape.
+ * Talks to the fix-ui helper's `/notes` route: a create POSTs `{ entries: [entry] }`,
+ * a list reads `{ notes }`.
  * Everything it touches is injectable, because core does no ambient IO.
  *
  * Error handling (docs/design.md): a failed create is queued in memory and in
- * storage, retried with exponential backoff; after MAX_ATTEMPTS failed flushes
- * entries go to the clipboard as a last resort and leave the queue — everything
- * that expires in the same round travels as ONE payload, JSONL so it can be
- * pasted straight into a `.fix-ui.jsonl` inbox. With no clipboard configured
- * there is no last resort, so it keeps retrying instead of dropping anything.
+ * storage, and retried with exponential backoff until the helper takes it.
+ * Nothing leaves the queue undelivered: the helper dedupes by id, so retrying
+ * forever is safe, and there is no fallback that could drop a note or
+ * overwrite the user's clipboard.
  */
 const QUEUE_KEY = "fixui.queue.v1";
 const BASE_DELAY_MS = 1000;
 const MAX_DELAY_MS = 30_000;
-const MAX_ATTEMPTS = 5;
-const JSON_HEADERS = { "content-type": "application/json" };
 
 export interface TransportOptions {
-  /** Absolute or path, e.g. "http://127.0.0.1:3499/entries" or "/api/ui-feedback". */
+  /** Absolute or path, e.g. "http://127.0.0.1:3499/notes". */
   endpoint: string;
-  /** Stamped onto outgoing entries when set (wire-only: the bridge routes on it). */
+  /** The helper's token, sent as `x-fixui-token` on every request when set. */
+  token?: string;
+  /** Stamped onto outgoing entries when set (wire-only: the helper routes on it). */
   project?: string;
   fetchImpl?: typeof fetch;
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
-  clipboard?: (text: string) => Promise<void>;
   onQueueChange?: (pending: number) => void;
 }
 
@@ -32,11 +31,11 @@ export interface Transport {
   /**
    * Malformed entries are rejected outright: `{ok:false,queued:false}`, nothing
    * sent. `error` is present only when the endpoint answered and said why — the
-   * caller shows it verbatim rather than guessing "bridge unreachable".
+   * caller shows it verbatim rather than guessing "helper unreachable".
    */
   create(entry: FeedbackEntry): Promise<{ ok: boolean; queued: boolean; error?: string }>;
   list(): Promise<FeedbackEntry[]>;
-  /** Body-style DELETE {id} — works against the bridge AND prototype-style app routes. */
+  /** Body-style DELETE {id} — works against the helper AND prototype-style app routes. */
   remove(id: string): Promise<boolean>;
   /**
    * The entries this transport is holding but has not delivered — including the
@@ -57,7 +56,6 @@ export interface Transport {
 
 interface QueuedEntry {
   entry: FeedbackEntry;
-  attempts: number;
 }
 
 function defaultStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | undefined {
@@ -78,6 +76,13 @@ export function createTransport(opts: TransportOptions): Transport {
   let notified = 0;
   let destroyed = false;
 
+  /** The token rides every request; a GET without one keeps no headers, so it needs no preflight. */
+  function headers(json: boolean): Record<string, string> | undefined {
+    const out: Record<string, string> = json ? { "content-type": "application/json" } : {};
+    if (opts.token !== undefined) out["x-fixui-token"] = opts.token;
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+
   function request(init: RequestInit, url: string = opts.endpoint): Promise<Response> {
     const impl = opts.fetchImpl ?? globalThis.fetch;
     if (typeof impl !== "function") return Promise.reject(new Error("no fetch implementation"));
@@ -85,7 +90,7 @@ export function createTransport(opts: TransportOptions): Transport {
   }
 
   /** Reads must name the same project the writes do, or the panel lists (and
-   *  deletes from) the bridge's own cwd while entries land somewhere else. */
+   *  deletes from) the helper's own cwd while entries land somewhere else. */
   function listUrl(): string {
     if (!opts.project) return opts.endpoint;
     const separator = opts.endpoint.includes("?") ? "&" : "?";
@@ -114,7 +119,7 @@ export function createTransport(opts: TransportOptions): Transport {
     for (const item of parsed) {
       if (!validateEntry(item) || seen.has(item.id)) continue;
       seen.add(item.id);
-      restored.push({ entry: item, attempts: 0 });
+      restored.push({ entry: item });
     }
     return restored;
   }
@@ -145,9 +150,9 @@ export function createTransport(opts: TransportOptions): Transport {
   }
 
   /**
-   * `{ok:false}` with no `error` is "the bridge never answered"; with one, the
-   * bridge answered and that string is its own words (docs/design.md "Error
-   * handling": the adapter surfaces the bridge's message verbatim, so an
+   * `{ok:false}` with no `error` is "the helper never answered"; with one, the
+   * helper answered and that string is its own words (docs/design.md "Error
+   * handling": the adapter surfaces the helper's message verbatim, so an
    * unwritable inbox names the path it tried instead of claiming the daemon is
    * down).
    */
@@ -158,21 +163,20 @@ export function createTransport(opts: TransportOptions): Transport {
     // way to choose where notes land.
     const wire = opts.project === undefined ? entry : { ...entry, project: opts.project };
     try {
-      const res = await request({ method: "POST", headers: JSON_HEADERS, body: JSON.stringify(wire) });
+      // The helper takes a batch; one entry per POST keeps retries per-entry (it dedupes by id).
+      const res = await request({ method: "POST", headers: headers(true), body: JSON.stringify({ entries: [wire] }) });
       if (res.ok) return { ok: true };
       const body: unknown = await res.json().catch(() => null);
       const error = (body as { error?: unknown } | null)?.error;
       return typeof error === "string" && error.trim() !== ""
         ? { ok: false, error }
-        : { ok: false, error: `bridge answered ${res.status}` };
+        : { ok: false, error: `fix-ui answered ${res.status}` };
     } catch {
       return { ok: false }; // unreachable: no answer to surface
     }
   }
 
   async function drainQueue(): Promise<void> {
-    const { clipboard } = opts;
-    const expired: QueuedEntry[] = [];
     let delivered = false;
 
     for (const item of [...queue]) {
@@ -180,20 +184,6 @@ export function createTransport(opts: TransportOptions): Transport {
       if ((await post(item.entry)).ok) {
         queue = queue.filter((queued) => queued !== item);
         delivered = true;
-        continue;
-      }
-      item.attempts += 1;
-      if (item.attempts >= MAX_ATTEMPTS && clipboard) expired.push(item);
-    }
-
-    // One payload for the whole round — writing per entry would have each copy
-    // overwrite the last, dropping everything but the final entry.
-    if (expired.length > 0 && clipboard) {
-      try {
-        await clipboard(expired.map((item) => JSON.stringify(item.entry)).join("\n"));
-        queue = queue.filter((queued) => !expired.includes(queued));
-      } catch {
-        // Clipboard refused (no user activation?) — keep the entries queued.
       }
     }
 
@@ -217,7 +207,7 @@ export function createTransport(opts: TransportOptions): Transport {
   }
 
   function enqueue(entry: FeedbackEntry): void {
-    if (!queue.some((item) => item.entry.id === entry.id)) queue.push({ entry, attempts: 0 });
+    if (!queue.some((item) => item.entry.id === entry.id)) queue.push({ entry });
     persist();
     notify();
   }
@@ -248,23 +238,25 @@ export function createTransport(opts: TransportOptions): Transport {
     async list() {
       try {
         // No content-type on the GET: it would force a CORS preflight for nothing.
-        const res = await request({ method: "GET" }, listUrl());
+        const init: RequestInit = { method: "GET" };
+        const auth = headers(false);
+        if (auth) init.headers = auth;
+        const res = await request(init, listUrl());
         if (!res.ok) return [];
         const body: unknown = await res.json();
-        const entries = Array.isArray(body)
-          ? body
-          : (body as { entries?: unknown } | null)?.entries;
+        const wrapped = body as { notes?: unknown; entries?: unknown } | null;
+        const entries = Array.isArray(body) ? body : (wrapped?.notes ?? wrapped?.entries);
         return Array.isArray(entries) ? (entries as FeedbackEntry[]) : [];
       } catch {
-        return []; // bridge down — the caller shows an empty panel, not an error
+        return []; // helper down — the caller shows an empty panel, not an error
       }
     },
 
     async remove(id) {
-      // The bridge routes the delete on the same wire-level project as create.
+      // The helper routes the delete on the same wire-level project as create.
       const payload = opts.project ? { id, project: opts.project } : { id };
       try {
-        const res = await request({ method: "DELETE", headers: JSON_HEADERS, body: JSON.stringify(payload) });
+        const res = await request({ method: "DELETE", headers: headers(true), body: JSON.stringify(payload) });
         if (!res.ok) return false;
         const body: unknown = await res.json().catch(() => null);
         return (body as { ok?: unknown } | null)?.ok !== false;

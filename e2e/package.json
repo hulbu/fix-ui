@@ -1,7 +1,7 @@
 {
   "name": "e2e",
   "version": "0.0.1",
-  "description": "Playwright end-to-end suite: the embed, modal re-homing, the review round-trip and the Chrome extension against a real bridge.",
+  "description": "Playwright end-to-end suite: the fixui CLI and helper against a real browser — the live and collect loops, modal re-homing and the picker's marks.",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,14 +10,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.56.0",
-    "@types/chrome": "^0.1.0",
     "@types/node": "^22.10.0",
-    "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.4",
-    "esbuild": "^0.28.0",
-    "fixui": "workspace:*",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
     "typescript": "5.9.3"
   }
 }

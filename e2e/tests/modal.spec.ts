@@ -1,18 +1,20 @@
 import {
-  AGENT,
-  APPROVE,
   armPicker,
   BOX,
+  CHIP,
   expect,
   NOTE,
-  openFixture,
-  POP,
-  requestReview,
+  openApp,
   PANEL,
+  POP,
   SAVE,
+  SEND,
+  startHelper,
   test,
   TOAST,
 } from "../helpers/fixui";
+
+test.use({ appHtml: "modal.html" });
 
 /**
  * The prototype's hardest-won lesson, in the only environment that can prove it
@@ -24,10 +26,10 @@ import {
  */
 test("picking inside an open modal: click suppressed, UI interactive, entry saved", async ({
   page,
-  baseURL,
-  bridge,
+  app,
 }) => {
-  await openFixture(page, baseURL!, "modal.html", bridge);
+  await startHelper(app, "open");
+  await openApp(page, app);
 
   await page.locator("#open-modal").click();
   const dialog = page.locator("#modal-dialog");
@@ -38,6 +40,7 @@ test("picking inside an open modal: click suppressed, UI interactive, entry save
   // Arming from the chip at all is the re-homing proof: the chip is only
   // clickable if it moved into the dialog's subtree (everything else is inert).
   await armPicker(page);
+  await expect(page.locator(PANEL)).toHaveCount(0);
 
   // The counter runs off the page's own capture-phase listener on `document` —
   // the picker still wins, because it listens on `window`.
@@ -59,8 +62,10 @@ test("picking inside an open modal: click suppressed, UI interactive, entry save
   await page.locator(SAVE).click();
   await expect(page.locator(TOAST).filter({ hasText: "Saved" })).toBeVisible();
 
-  await expect.poll(async () => (await bridge.entries()).length).toBe(1);
-  const [entry] = await bridge.entries();
+  // What the agent gets: `fixui notes` claims exactly that note.
+  const claimed = (await app.cli("notes")).json;
+  expect(claimed.entries).toHaveLength(1);
+  const [entry] = claimed.entries;
   expect(entry).toMatchObject({ note: "The counter button should say 'Add one'" });
 
   // The selector resolves to the button inside the dialog, not to some
@@ -78,33 +83,31 @@ test("picking inside an open modal: click suppressed, UI interactive, entry save
 });
 
 /**
- * ★ The agent-initiated direction while a modal is open: the panel hosting the
- * request has to re-home into the dialog too, and its buttons have to work
- * there — otherwise the reviewer can see the request and not answer it. The
- * merge made this MORE load-bearing, not less: the prompt and the verdict
- * buttons ride in on the same element the notes list does.
+ * ★ Send from inside an open modal: the panel holding the button has to re-home
+ * into the dialog, or the person can see the button and never press it. A real
+ * click is the proof — Send ignores synthesized ones.
  */
-test("the review is usable inside the panel while a modal is open", async ({
-  page,
-  baseURL,
-  bridge,
-}) => {
-  await openFixture(page, baseURL!, "modal.html", bridge);
+test("the panel's Send works while a modal is open", async ({ page, app }) => {
+  await startHelper(app, "open");
+  await openApp(page, app);
   await page.locator("#open-modal").click();
   await expect(page.locator("#modal-dialog")).toBeVisible();
 
-  const review = requestReview(bridge, { prompt: "Does the settings modal look right?" });
+  await armPicker(page);
+  await page.locator("#modal-title").click();
+  await page.locator(NOTE).fill("Title should be larger");
+  await page.locator(SAVE).click();
+  await expect(page.locator(TOAST).filter({ hasText: "Saved" })).toBeVisible();
 
-  // The panel opened itself, inside the dialog — anywhere else it would be
-  // inert, and the human could read the request but never answer it.
+  // Not Escape: that would close the dialog too.
+  await page.locator(CHIP).click(); // armed → stand down
+  await page.locator(CHIP).click(); // → open the panel
   const panel = page.locator(PANEL);
   await expect(panel).toBeVisible();
-  await expect(panel.locator(AGENT)).toContainText("Does the settings modal look right?");
   expect(await panel.evaluate((el) => el.closest("dialog")?.id ?? null)).toBe("modal-dialog");
-  // The agent is genuinely blocked on the human at this point.
-  expect(review.settled()).toBe(false);
 
-  await page.locator(APPROVE).click();
-  expect(await review.outcome).toMatchObject({ verdict: "approved", entries: [] });
-  await expect(page.locator(AGENT)).toHaveCount(0);
+  await page.locator(SEND).click();
+  await expect(page.locator(TOAST).filter({ hasText: "saved for /fix ui" })).toBeVisible();
+  const status = (await app.cli("status")).json;
+  expect(status).toMatchObject({ helper: "up", open: 1 });
 });

@@ -1,19 +1,16 @@
 {
   "name": "fixui",
-  "version": "0.4.0",
-  "description": "Point at any UI element in your running app and leave a note for your coding agent. Say \"fix ui\", or \"start a fix ui session\".",
+  "version": "0.5.0",
+  "description": "Point at any UI element in your running app and leave a note for your coding agent. Install once with `npx fixui@latest init`, then say `/fix live`, `/fix ui`, `/fix open` or `/fix close`.",
   "keywords": [
     "fix-ui",
     "feedback",
     "element-picker",
     "devtools",
-    "next",
-    "vite",
-    "react",
-    "mcp",
-    "mcp-server",
     "ai-agent",
-    "coding-agent"
+    "coding-agent",
+    "claude-code",
+    "skill"
   ],
   "homepage": "https://github.com/hulbu/fix-ui#readme",
   "bugs": {
@@ -26,33 +23,16 @@
   },
   "license": "MIT",
   "type": "module",
-  "types": "./dist/embed/index.d.ts",
   "exports": {
-    ".": {
-      "types": "./dist/embed/index.d.ts",
-      "default": "./dist/embed/index.js"
-    },
-    "./react": {
-      "types": "./dist/embed/react.d.ts",
-      "default": "./dist/embed/react.js"
-    },
-    "./next": {
-      "types": "./dist/embed/next.d.ts",
-      "default": "./dist/embed/next.js"
-    },
-    "./vite": {
-      "types": "./dist/embed/vite.d.ts",
-      "default": "./dist/embed/vite.js"
-    },
-    "./dist/fixui.global.js": "./dist/fixui.global.js",
     "./package.json": "./package.json"
   },
   "bin": {
-    "fixui": "./dist/bridge/cli.js"
+    "fixui": "./dist/fixui.mjs"
   },
   "files": [
-    "dist",
-    "skills/fix-ui",
+    "dist/fixui.mjs",
+    "dist/page.js",
+    "skills/fix",
     "README.md",
     "LICENSE"
   ],
@@ -60,33 +40,15 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "build": "pnpm run build:browser && pnpm run build:node && pnpm run build:global",
-    "build:browser": "tsc -p tsconfig.browser.json",
-    "build:node": "tsc -p tsconfig.node.json",
-    "build:global": "esbuild src/embed/global.ts --bundle --format=iife --platform=browser --target=chrome116,firefox115,safari16 --legal-comments=none --outfile=dist/fixui.global.js",
+    "build": "node build.mjs",
     "prepack": "pnpm run build",
-    "typecheck": "tsc -p tsconfig.browser.typecheck.json && tsc -p tsconfig.node.typecheck.json",
+    "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"
-  },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0"
-  },
-  "peerDependencies": {
-    "react": ">=18"
-  },
-  "peerDependenciesMeta": {
-    "react": {
-      "optional": true
-    }
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
-    "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.4",
     "esbuild": "^0.28.0",
     "jsdom": "^26.0.0",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
     "typescript": "5.9.3",
     "vitest": "^3.2.0"
   }
