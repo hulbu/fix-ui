@@ -54,6 +54,17 @@ make check
 
 Green, and the working tree clean. If a test is flaky, say so in the description rather than re-running until it passes.
 
+## Branches and releases
+
+Open pull requests against `development`. Publishing is automatic, and only after the full gate passes:
+
+| Merge into | Publishes | Install with |
+|---|---|---|
+| `development` | a test build, `X.Y.Z-next.N` | `npx fixui@next init` |
+| `main` | the version in `packages/fixui/package.json`, if npm does not have it yet | `npx fixui@latest init` |
+
+To release, bump that version on `development`, then open a pull request from `development` to `main`.
+
 ## Reporting a security issue
 
 Do not open a public issue. Email **security@hulbu.com** with what you found and how to reproduce it.
